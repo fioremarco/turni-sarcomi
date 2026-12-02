@@ -62,12 +62,12 @@ var ICON = {
 var sb = null;
 var S = {
   session:null, me:null, tab:'cal', loading:false, offline:false, loadedAt:null,
-  weeks:[], people:{}, cats:[], dir:[], approved:[], props:[], staffAll:[], ntfy:'',
+  weeks:[], people:{}, cats:[], dir:[], approved:[], props:[], staffAll:[], bc:{aud:'all', pre:'', tab:'cal', title:'', text:''},
   cal:{view:'giorno', weekIdx:0, day:0, onlyMe:false},
   or:{mon:null, day:0, rows:[], rooms:null, err:'', room:'', p1:'', p2:'', selKey:'', rev:0, busy:false},
   solv:{rows:[], end:false, shown:15, mode:'all', yr:0, yrData:{}, yrBusy:false, s2:'', s3:'', sk:'', day:'', err:'', busy:false, selKey:'', rev:0},
   perm:{who:'', k:'', mode:'day', d:'', d2:'', whole:true, h1:'', h2:'', wmon:'', wk:{}, brush:null, note:'', busy:false, err:'', step:'edit', all:false},
-  adm:{tab:'todo', busy:false, who:'', wk:'', wkTouched:false, st:'all'},
+  adm:{tab:'todo', busy:false, who:'', cat:'', wk:'', wkTouched:false, st:'all'},
   plan:{sec:'prog', idx:-1, mon:'', day:0, draft:{}, base:{}, cells:{}, col:'', busy:false, err:'', showLog:false, logAll:false, log:[], logLoaded:false, logBusy:false, logErr:''},
   push:{key:'', ready:false, on:false, busy:false, msg:''},
   rules:null, notif:{busy:false, msg:''}, go:''
@@ -265,7 +265,6 @@ function refresh(rerender){
     S.weeks = (rs[0].data||[]).map(function(x){ return x.data; }).sort(function(a,b){ return a.mon<b.mon?-1:1; });
     var st = {}; (rs[1].data||[]).forEach(function(x){ st[x.key] = x.value; });
     S.people = st.people || {}; S.cats = st.cats || [];
-    S.ntfy = (st.ntfy && st.ntfy.topic) || '';
     S.dir = rs[2].data || []; S.approved = rs[3].data || []; S.props = rs[4].data || [];
     if(!rs[5].data){ S.revokedNow = true; return; }
     S.me = rs[5].data;
@@ -412,16 +411,18 @@ function bindWheel(id, onChange){
 /* =====================================================================
    Calendario
    ===================================================================== */
+/* settimane del calendario: quelle pubblicate + le successive (fino a ~12 settimane), dove compaiono solo ferie/permessi/congressi già accettati */
+function calWeeks(){ return S.weeks.length ? planList() : []; }
 function startWeek(){
-  var today = fYmd(new Date()), i, w = S.weeks, idx = -1;
+  var today = fYmd(new Date()), i, w = calWeeks(), idx = -1;
   for(i=0;i<w.length;i++){ if(w[i].mon<=today && today<=fYmd(addD(pYmd(w[i].mon),6))) idx=i; }
   if(idx<0){ for(i=0;i<w.length;i++){ if(w[i].mon>today){ idx=i; break; } } }
   if(idx<0) idx = w.length-1;
   S.cal.weekIdx = Math.max(0, idx); S.cal.view = isWide() ? 'settimana' : 'giorno'; S.cal.initDay = today; pickDay();
 }
-function onToday(){ var w=S.weeks[S.cal.weekIdx]; return !!w && S.cal.day>=0 && fYmd(addD(pYmd(w.mon),S.cal.day))===fYmd(new Date()); }
+function onToday(){ var w=calWeeks()[S.cal.weekIdx]; return !!w && S.cal.day>=0 && fYmd(addD(pYmd(w.mon),S.cal.day))===fYmd(new Date()); }
 function pickDay(){
-  var w = S.weeks[S.cal.weekIdx]; S.cal.day = 0; if(!w) return;
+  var w = calWeeks()[S.cal.weekIdx]; S.cal.day = 0; if(!w) return;
   for(var i=0;i<7;i++){ if(fYmd(addD(pYmd(w.mon),i))===fYmd(new Date())) S.cal.day=i; }
 }
 var calInit = false;
@@ -449,15 +450,16 @@ function catsOf(w){
 }
 function calHtml(){
   if(!calInit){ calInit = true; startWeek(); }
-  var C = S.cal, w = S.weeks[C.weekIdx], me = S.me.person_key;
+  var C = S.cal, CW = calWeeks(), w = CW[C.weekIdx], me = S.me.person_key;
   if(!w) return '<div class="card"><div class="empty">Nessuna settimana pubblicata al momento.<br>Riprova più tardi.</div></div>'+(isAdmin()?'<div class="note">Per pubblicare i turni apri lo <b>strumento turni sul computer</b> (Gestione → indirizzo).</div>':'');
   var mon = pYmd(w.mon), sun = addD(mon,6);
   var rng = mon.getDate()+(mon.getMonth()!==sun.getMonth()?' '+MESI[mon.getMonth()]:'')+' – '+sun.getDate()+' '+MESI[sun.getMonth()]+' '+sun.getFullYear();
-  var h = notifHtml('cal')+'<div class="wknav"><button class="ic" id="wPrev" aria-label="Settimana precedente"'+(C.weekIdx<=0?' disabled':'')+'>‹</button><div class="mid"><div class="rng">'+rng+'</div><div class="pub">v.'+esc(w.v)+' · pubblicata il '+esc(fmtTime(w.at))+'</div>'+(onToday()?'':'<button class="todaybtn" id="goToday">Torna a oggi</button>')+'</div><button class="ic" id="wNext" aria-label="Settimana successiva"'+(C.weekIdx>=S.weeks.length-1?' disabled':'')+'>›</button></div>';
+  var h = notifHtml('cal')+'<div class="wknav"><button class="ic" id="wPrev" aria-label="Settimana precedente"'+(C.weekIdx<=0?' disabled':'')+'>‹</button><div class="mid"><div class="rng">'+rng+'</div><div class="pub">'+(w.virtual ? 'turni non ancora pubblicati' : 'v.'+esc(w.v)+' · pubblicata il '+esc(fmtTime(w.at)))+'</div>'+(onToday()?'':'<button class="todaybtn" id="goToday">Torna a oggi</button>')+'</div><button class="ic" id="wNext" aria-label="Settimana successiva"'+(C.weekIdx>=CW.length-1?' disabled':'')+'>›</button></div>';
   var todayS = fYmd(new Date());
   h += '<div class="seg"><div class="grp"><button id="vDay" aria-pressed="'+(C.view==='giorno')+'">Giorno</button><button id="vWeek" aria-pressed="'+(C.view==='settimana')+'">Settimana</button></div>'+
        (me ? '<div class="grp"><button id="fAll" aria-pressed="'+(!C.onlyMe)+'">Tutti</button><button id="fMe" aria-pressed="'+C.onlyMe+'">Solo io</button></div>' : '')+'</div>';
   var i;
+  if(w.virtual) h += '<div class="note vnote">Turni di questa settimana <b>non ancora pubblicati</b>: per ora vedi solo le ferie, i permessi e i congressi già accettati.</div>';
   if(C.view==='giorno'){
     h += '<div class="days" role="tablist">';
     for(i=0;i<7;i++){ var d=addD(mon,i); h += '<button class="day'+(fYmd(d)===todayS?' today':'')+'" role="tab" data-d="'+i+'" aria-selected="'+(C.day===i)+'">'+D_SHORT[i]+'<b>'+d.getDate()+'</b></button>'; }
@@ -500,7 +502,7 @@ function calHtml(){
 // scorrimento tra le settimane: swipe orizzontale sul telefono, scroll orizzontale del trackpad sul computer
 function weekGo(dir){
   var C = S.cal, n = C.weekIdx + dir;
-  if(n<0 || n>=S.weeks.length) return false;
+  if(n<0 || n>=calWeeks().length) return false;
   C.weekIdx = n; pickDay(); C.slide = dir>0 ? 'r' : 'l'; render(); return true;
 }
 function hScroller(el, root){
@@ -679,9 +681,9 @@ function permCheckHtml(){
   var P = S.perm, r = permDays(P), h = '';
   if(r.err || !r.items.length){ P.step = 'edit'; return ''; }
   var gs = groupItems(r.items), pe = permPeers(r.items), cat = permCat(), forOther = P.who==='other' && paFor();
-  h += '<div class="p2sum"><div class="pwho">'+(forOther ? 'Richiesta di <b>'+esc(paForName())+'</b>' : 'La tua richiesta')+'</div>'+
+  h += '<div class="p2sum"><div class="pwho">'+(forOther ? 'Richiesta di <b>'+esc(paForName())+'</b>' : 'Richiesta di <b>'+esc(S.me.name)+'</b> <small>(sei tu)</small>')+'</div>'+
     gs.map(function(g){ var k = KINDS[g.k]; return '<div class="row"><span class="dot" style="background:'+(k?k.bg:'#ccc')+'"></span><span>'+esc(groupTxt(g))+'</span></div>'; }).join('')+'</div>';
-  h += '<div class="p2h">Colleghi già assenti <small>('+esc(catPlural(cat))+', richieste accettate)</small></div>';
+  h += '<div class="p2h">Altri colleghi già assenti <small>('+esc(catPlural(cat))+', richieste accettate: sono altre persone, non fanno parte della tua richiesta)</small></div>';
   if(!pe.days.length){
     h += '<div class="p2ok"><b>Nessun collega è già assente</b> in '+(pe.ndays===1?'quel giorno':'questi giorni')+'. Via libera.</div>';
   } else {
@@ -717,6 +719,8 @@ function permHtml(){
     if(isTit()) h += '<div class="note">Le richieste che fai tu sono accettate subito e compaiono nel calendario.</div>';
     else if(isAdmin()) h += '<div class="note">Non sei il titolare della programmazione: le tue richieste arrivano a <b>'+esc(S.me.titolare_name||'al titolare')+'</b>, che le accetta o le nega.</div>';
   }
+  var meName = (paFor() && P.who==='other') ? paForName() : S.me.name;
+  h += '<div class="pid"><span>Richiesta a nome di</span> <b>'+esc(meName)+'</b>'+(paFor() && P.who==='other' ? '' : ' <small>(sei tu)</small>')+'</div>';
   h += notifHtml('perm');
   if(chk){
     h += permCheckHtml();
@@ -1180,8 +1184,11 @@ function monOfY(y){ var d = pYmd(y); return fYmd(addD(d, -((d.getDay()+6)%7))); 
 function nextMonY(){ var t = new Date(); t.setHours(0,0,0,0); return fYmd(addD(pYmd(monOfY(fYmd(t))), 7)); }
 function wkRange(m){ var a = pYmd(m), b = addD(a,6); return a.getDate()+(a.getMonth()!==b.getMonth()?' '+MESI[a.getMonth()]:'')+' – '+b.getDate()+' '+MESI[b.getMonth()]+' '+b.getFullYear(); }
 function admWk(){ var F = S.adm; return F.wkTouched ? (F.wk || 'all') : (F.tab==='todo' ? 'all' : nextMonY()); }
-function reqMatch(p, who, wk, st){
+function catKey(c){ return (c==='datamanager'||c==='segreteria') ? 'supporto' : (c||''); }
+var CAT_FILTERS = [['chirurghi','Chirurghi'],['specializzandi','Specializzandi'],['supporto','Personale di supporto']];
+function reqMatch(p, who, wk, st, cat){
   if(who && p.staff_id!==who) return false;
+  if(cat && catKey(p.staff && p.staff.category)!==cat) return false;
   if(st && st!=='all' && p.status!==st) return false;
   if(wk && wk!=='all'){ var e = fYmd(addD(pYmd(wk),6)); if(!(p.items||[]).some(function(i){ return i.d>=wk && i.d<=e; })) return false; }
   return true;
@@ -1196,11 +1203,11 @@ function reqWeekList(list, sel){
 }
 function reqFilterHtml(base, wk, shown){
   var F = S.adm, wl = reqWeekList(base, wk), me = S.me.id;
-  var who = S.dir.slice().sort(function(a,b){ return a.name.localeCompare(b.name,'it'); });
-  var h = '<div class="rfilt"><label>Persona<select id="rfWho"><option value="">Tutte le persone</option>'+who.map(function(p){ return '<option value="'+esc(p.id)+'"'+(F.who===p.id?' selected':'')+'>'+esc(p.name)+'</option>'; }).join('')+'</select></label>'+
+  var who = S.dir.filter(function(p){ return !F.cat || catKey(p.category)===F.cat; }).sort(function(a,b){ return a.name.localeCompare(b.name,'it'); });
+  var h = '<div class="rfilt"><label>Categoria<select id="rfCat"><option value="">Tutte le categorie</option>'+CAT_FILTERS.map(function(c){ return '<option value="'+c[0]+'"'+(F.cat===c[0]?' selected':'')+'>'+c[1]+'</option>'; }).join('')+'</select></label><label>Persona<select id="rfWho"><option value="">Tutte le persone</option>'+who.map(function(p){ return '<option value="'+esc(p.id)+'"'+(F.who===p.id?' selected':'')+'>'+esc(p.name)+'</option>'; }).join('')+'</select></label>'+
     '<label class="rfwk">Settimana<div class="rfw"><button class="ic" id="rfPrev" aria-label="Settimana precedente">‹</button><select id="rfWk"><option value="all"'+(wk==='all'?' selected':'')+'>Tutte le settimane</option>'+wl.weeks.map(function(m){ return '<option value="'+m+'"'+(wk===m?' selected':'')+'>'+wkRange(m)+(m===wl.cur?' · questa':m===wl.nxt?' · prossima':'')+'</option>'; }).join('')+'</select><button class="ic" id="rfNext" aria-label="Settimana successiva">›</button></div></label>';
   if(F.tab==='done') h += '<label>Stato<select id="rfSt"><option value="all"'+(!F.st||F.st==='all'?' selected':'')+'>Tutte</option><option value="approved"'+(F.st==='approved'?' selected':'')+'>Accettate</option><option value="denied"'+(F.st==='denied'?' selected':'')+'>Non accettate</option></select></label>';
-  h += '</div><div class="note rfcount">'+shown+(shown===1?' richiesta':' richieste')+((F.who||wk!=='all'||(F.st&&F.st!=='all'))?' con questi filtri · <button class="linkbtn" id="rfReset">Mostra tutto</button>':'')+'</div>';
+  h += '</div><div class="note rfcount">'+shown+(shown===1?' richiesta':' richieste')+((F.who||F.cat||wk!=='all'||(F.st&&F.st!=='all'))?' con questi filtri · <button class="linkbtn" id="rfReset">Mostra tutto</button>':'')+'</div>';
   return h;
 }
 function reqHtml(){
@@ -1208,11 +1215,11 @@ function reqHtml(){
   var todo = S.props.filter(function(p){ return p.status==='pending' && p.staff_id!==meId; });
   var done = S.props.filter(function(p){ return p.status!=='pending' && p.staff_id!==meId; });
   var base = F.tab==='todo' ? todo : done;
-  var list = base.filter(function(p){ return reqMatch(p, F.who, wk, F.tab==='done' ? F.st : ''); });
+  var list = base.filter(function(p){ return reqMatch(p, F.who, wk, F.tab==='done' ? F.st : '', F.cat); });
   var cap = 60, more = list.length>cap; if(more) list = list.slice(0,cap);
   var h = '<div class="tabs2"><button id="rtTodo" aria-pressed="'+(F.tab==='todo')+'">Da decidere ('+todo.length+')</button><button id="rtDone" aria-pressed="'+(F.tab==='done')+'">Già decise</button></div>';
   h += reqFilterHtml(base, wk, list.length);
-  var empty = (F.who || wk!=='all' || (F.tab==='done' && F.st && F.st!=='all')) ? 'Nessuna richiesta con questi filtri.' : (F.tab==='todo' ? 'Nessuna richiesta in attesa.' : 'Ancora nessuna richiesta decisa.');
+  var empty = (F.who || F.cat || wk!=='all' || (F.tab==='done' && F.st && F.st!=='all')) ? 'Nessuna richiesta con questi filtri.' : (F.tab==='todo' ? 'Nessuna richiesta in attesa.' : 'Ancora nessuna richiesta decisa.');
   h += '<div class="card">'+(list.length ? list.map(function(p){ return reqCard(p, F.tab==='todo'); }).join('') : '<div class="empty">'+empty+'</div>')+'</div>';
   if(more) h += '<div class="note">Mostro le prime '+cap+': restringi con i filtri per vedere le altre.</div>';
   h += '<div class="note">Quando accetti, i giorni compaiono subito nel calendario di tutti. Finché non decidi, nessuno vede le richieste degli altri.</div>';
@@ -1233,6 +1240,7 @@ function bindReq(){
   var b;
   if((b=$('rtTodo'))) b.onclick = function(){ S.adm.tab='todo'; S.adm.wkTouched = false; render(); };
   if((b=$('rtDone'))) b.onclick = function(){ S.adm.tab='done'; S.adm.wkTouched = false; render(); };
+  if((b=$('rfCat'))) b.onchange = function(){ S.adm.cat = this.value; if(S.adm.who){ var d = S.dir.filter(function(x){ return x.id===S.adm.who; })[0]; if(S.adm.cat && (!d || catKey(d.category)!==S.adm.cat)) S.adm.who = ''; } render(); };
   if((b=$('rfWho'))) b.onchange = function(){ S.adm.who = this.value; render(); };
   if((b=$('rfSt'))) b.onchange = function(){ S.adm.st = this.value; render(); };
   if((b=$('rfWk'))) b.onchange = function(){ S.adm.wkTouched = true; S.adm.wk = this.value; render(); };
@@ -1248,7 +1256,7 @@ function bindReq(){
   }
   if((b=$('rfPrev'))) b.onclick = function(){ stepWk(-1); };
   if((b=$('rfNext'))) b.onclick = function(){ stepWk(1); };
-  if((b=$('rfReset'))) b.onclick = function(){ S.adm.who = ''; S.adm.st = 'all'; S.adm.wkTouched = true; S.adm.wk = 'all'; render(); };
+  if((b=$('rfReset'))) b.onclick = function(){ S.adm.who = ''; S.adm.cat = ''; S.adm.st = 'all'; S.adm.wkTouched = true; S.adm.wk = 'all'; render(); };
   document.querySelectorAll('[data-ok]').forEach(function(x){ x.onclick = function(){ if(!S.adm.busy) decide(x.dataset.ok,'approved'); }; });
   document.querySelectorAll('[data-no]').forEach(function(x){ x.onclick = function(){ if(!S.adm.busy) decide(x.dataset.no,'denied'); }; });
   document.querySelectorAll('[data-back]').forEach(function(x){ x.onclick = function(){ if(!S.adm.busy) decide(x.dataset.back,'pending'); }; });
@@ -1701,7 +1709,7 @@ function bindPlan(){
 /* =====================================================================
    Solventi AG (profilo aggiuntivo): assegnazione di secondo e terzo operatore, storico e riepilogo dell'anno solare
    ===================================================================== */
-var APP_VERSION = 'v2.33';
+var APP_VERSION = 'v2.34';
 var MESI_L = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
 function solvOn(ds){ return S.solv.rows.filter(function(x){ return x.day===ds; })[0] || null; }
 function pct1(x){ return (Math.round(x*10)/10).toFixed(1).replace('.',','); }
@@ -1821,16 +1829,68 @@ function bindSolv(){
 /* =====================================================================
    Gestione (solo amministratore)
    ===================================================================== */
-function randTopic(){ var a='abcdefghjkmnpqrstuvwxyz23456789', s='turni-', i, arr=new Uint8Array(12); (window.crypto||{getRandomValues:function(x){ for(var j=0;j<x.length;j++) x[j]=Math.random()*256; }}).getRandomValues(arr); for(i=0;i<12;i++) s+=a[arr[i]%a.length]; return s; }
+/* Avviso a tutti: notifica sul telefono con testo personalizzato (solo titolare; usa la funzione "reminder" già attiva) */
+var BC_PRE = {
+  des:{t:'Desiderata per la prossima settimana', x:'Ricordati di inviare le tue richieste (ferie, permessi, lezioni, congressi) dalla scheda Permessi.', tab:'perm'},
+  sala:{t:'Sala operatoria', x:'Ricordati di inserire le assegnazioni di sala operatoria per la prossima settimana.', tab:'sala'},
+  agg:{t:'Aggiorna l\'app Turni', x:'Chiudi e riapri l\'app due volte per scaricare l\'ultima versione.', tab:'cal'},
+  pub:{t:'Turni pubblicati', x:'Sono stati pubblicati i nuovi turni: guardali nel calendario.', tab:'cal'}
+};
+function pushCall(body){
+  return sb.auth.getSession().then(function(x){
+    var tok = x.data && x.data.session && x.data.session.access_token; if(!tok) throw new Error('Accesso scaduto: riapri l\'app');
+    return fetch(CFG.SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/reminder', {method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+tok, 'apikey':CFG.SUPABASE_ANON_KEY}, body:JSON.stringify(body)});
+  }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok || j.error) throw new Error(j.error || 'Il servizio di invio non risponde'); return j; }); });
+}
+function bcHtml(){
+  var B = S.bc;
+  return '<div class="h2">Avviso a tutti</div><div class="card"><div class="pad">'+
+    '<div class="note">Scrivi un messaggio: arriva come <b>notifica sul telefono</b> a chi ha attivato le notifiche nell\'app (tocca la notifica per aprire l\'app).</div>'+
+    '<div class="field"><label for="bcAud">A chi</label><select id="bcAud">'+[['all','Tutti'],['chirurghi','Solo chirurghi'],['specializzandi','Solo specializzandi'],['datamanager','Solo personale di supporto'],['no_requests','Chi non ha ancora inviato richieste questa settimana']].map(function(o){ return '<option value="'+o[0]+'"'+(B.aud===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
+    '<div class="field"><label for="bcPre">Modello (facoltativo)</label><select id="bcPre"><option value="">Scrivo io il testo</option>'+Object.keys(BC_PRE).map(function(k){ return '<option value="'+k+'"'+(B.pre===k?' selected':'')+'>'+esc(BC_PRE[k].t)+'</option>'; }).join('')+'</select></div>'+
+    '<div class="field"><label for="bcT">Titolo</label><input type="text" id="bcT" maxlength="80" placeholder="Es. Riunione di reparto" value="'+esc(B.title)+'"></div>'+
+    '<div class="field"><label for="bcX">Testo <small id="bcCnt">'+B.text.length+'/240</small></label><textarea id="bcX" rows="3" maxlength="240" placeholder="Il messaggio che leggeranno">'+esc(B.text)+'</textarea></div>'+
+    '<div class="field"><label for="bcTab">Toccando la notifica si apre</label><select id="bcTab">'+[['cal','Calendario'],['perm','Permessi'],['sala','Sala operatoria']].map(function(o){ return '<option value="'+o[0]+'"'+(B.tab===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
+    '<div class="row"><button class="btn alt sm" id="bcDry">Controlla i destinatari</button><button class="btn sm" id="bcSend">Invia</button></div><div class="note" id="bcMsg" role="status"></div></div></div>';
+}
+function bindBc(){
+  var B = S.bc, b, msg = function(t){ var m = $('bcMsg'); if(m) m.textContent = t; };
+  if(!$('bcSend')) return;
+  var body = function(dry){ return {manual:true, dry:dry, audience:B.aud, title:B.title.trim(), text:B.text.trim(), tab:B.tab}; };
+  var sum = function(r){ return r.persone+' person'+(r.persone===1?'a':'e')+' nel gruppo, '+r.con_notifiche+' con notifiche attive sul telefono'+(r.senza_notifiche && r.senza_notifiche.length ? '; senza notifiche: '+r.senza_notifiche.slice(0,12).join(', ')+(r.senza_notifiche.length>12?'…':'') : ''); };
+  function disarm(){ var s = $('bcSend'); if(s){ s.dataset.arm=''; s.textContent='Invia'; } }
+  $('bcAud').onchange = function(){ B.aud = this.value; disarm(); };
+  $('bcTab').onchange = function(){ B.tab = this.value; };
+  $('bcPre').onchange = function(){ B.pre = this.value; var p = BC_PRE[B.pre]; if(p){ B.title = p.t; B.text = p.x; B.tab = p.tab; } disarm(); render(); };
+  $('bcT').oninput = function(){ B.title = this.value; disarm(); };
+  $('bcX').oninput = function(){ B.text = this.value; var c = $('bcCnt'); if(c) c.textContent = this.value.length+'/240'; disarm(); };
+  $('bcDry').onclick = function(){ msg('Controllo…'); pushCall(body(true)).then(function(r){ msg(sum(r)); }, function(e){ msg('Non riuscito: '+(e.message||'errore')); }); };
+  $('bcSend').onclick = function(){
+    var s = this;
+    if(!B.title.trim() || !B.text.trim()){ msg('Scrivi titolo e testo.'); return; }
+    if(s.dataset.arm==='1'){
+      s.disabled = true; msg('Invio in corso…');
+      pushCall(body(false)).then(function(r){
+        msg('Inviata a '+r.con_notifiche+' person'+(r.con_notifiche===1?'a':'e')+' ('+r.inviati+' telefon'+(r.inviati===1?'o':'i')+')'+(r.falliti?', '+r.falliti+' non riusciti':'')+'.');
+        toast('Avviso inviato ✓');
+      }, function(e){ msg('Non riuscito: '+(e.message||'errore')); }).then(function(){ s.disabled = false; disarm(); });
+      return;
+    }
+    s.disabled = true; msg('Controllo i destinatari…');
+    pushCall(body(true)).then(function(r){
+      s.disabled = false;
+      if(!r.con_notifiche){ msg('Nessuno nel gruppo ha attivato le notifiche sul telefono: non invio nulla. '+sum(r)); return; }
+      s.dataset.arm = '1'; s.textContent = 'Conferma: invia a '+r.con_notifiche+' person'+(r.con_notifiche===1?'a':'e');
+      msg('Controlla il testo. Premi di nuovo per inviare: non si può annullare. '+sum(r));
+    }, function(e){ s.disabled = false; msg('Non riuscito: '+(e.message||'errore')); });
+  };
+}
 function admHtml(){
   var keys = Object.keys(S.people);
   var deskUrl = location.href.replace(/[#?].*$/,'').replace(/[^\/]*$/,'') + 'admin.html';
   var h = '<div class="h2">Strumento turni sul computer</div><div class="card"><div class="pad"><div class="note">Per assegnare i turni, usare la libreria e le regole, applicarle alla settimana, gestire specializzandi, TMS, contatori e personale, apri questo indirizzo da <b>Chrome sul computer</b> (stessa email e codice di qui). Da lì pubblichi i turni al personale in automatico.</div>'+
-    '<div class="field"><label>Indirizzo</label><input type="text" readonly value="'+esc(deskUrl)+'" onfocus="this.select()"></div><a class="btn alt sm" href="admin.html" target="_blank" rel="noopener">Apri ora</a></div></div>'+
-    '<div class="h2">Notifiche sul tuo telefono</div><div class="card"><div class="pad">'+
-    '<div class="note">Quando qualcuno invia una richiesta ricevi una notifica. Installa l\'app gratuita <b>ntfy</b> (App Store / Google Play), tocca “+”, e inserisci l\'argomento qui sotto. Usa un nome difficile da indovinare: chi lo conosce potrebbe leggere gli avvisi.</div><div class="note"><b>Attenzione:</b> l\'argomento è unico per tutti gli amministratori. Gli altri amministratori vedono le richieste nella scheda <b>Richieste</b> dell\'app (con il pallino del numero); la notifica sul telefono arriva solo a chi è iscritto a questo argomento.</div>'+
-    '<div class="field"><label for="nt">Argomento segreto</label><input type="text" id="nt" autocapitalize="none" autocorrect="off" spellcheck="false" value="'+esc(S.ntfy)+'" placeholder="premi “Genera”"></div>'+
-    '<div class="row"><button class="btn alt sm" id="ntGen">Genera</button><button class="btn sm" id="ntSave">Salva</button><button class="btn alt sm" id="ntTest">Invia prova</button></div></div></div>';
+    '<div class="field"><label>Indirizzo</label><input type="text" readonly value="'+esc(deskUrl)+'" onfocus="this.select()"></div><a class="btn alt sm" href="admin.html" target="_blank" rel="noopener">Apri ora</a></div></div>';
+  h += bcHtml();
   h += '<div class="h2">Turni</div><div class="card"><div class="pad"><div class="note">Dalla pagina “Turni Sarcomi 2.0” (App del personale → <b>Scarica i dati per la nuova app</b>) ottieni un file. Caricalo qui per pubblicare le settimane. '+(S.weeks.length?'Ora nell\'app: '+S.weeks.length+' settimane.':'Ancora nessuna settimana.')+'</div>'+
     '<input type="file" id="shFile" accept=".json,application/json"><div class="err" id="shMsg"></div></div></div>';
   var admins = S.staffAll.filter(function(x){ return x.is_admin && x.active; }).map(function(x){ return x.name; }), masters = S.staffAll.filter(function(x){ return x.is_salaop && x.active; }).map(function(x){ return x.name; }), solvs = S.staffAll.filter(function(x){ return x.is_solvag && x.active; }).map(function(x){ return x.name; });
@@ -1883,12 +1943,7 @@ function bindPass(){
 function bindAdm(){
   bindPass();
   var b;
-  if((b=$('ntGen'))) b.onclick = function(){ $('nt').value = randTopic(); };
-  if((b=$('ntSave'))) b.onclick = function(){
-    var t = $('nt').value.trim();
-    sb.from('app_state').upsert({key:'ntfy', value:{topic:t}, updated_at:new Date().toISOString()}).then(function(r){ if(r.error) return toast(errMsg(r.error)); S.ntfy=t; toast(t?'Salvato ✓':'Notifiche disattivate'); });
-  };
-  if((b=$('ntTest'))) b.onclick = function(){ sb.rpc('send_test_notification').then(function(r){ toast(r.error?errMsg(r.error):'Prova inviata: guarda il telefono'); }); };
+  bindBc();
   if((b=$('shFile'))) b.onchange = function(){
     var f = this.files[0]; if(!f) return; var msg = $('shMsg'); msg.textContent='Lettura del file…';
     f.text().then(function(txt){

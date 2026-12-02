@@ -219,15 +219,6 @@ async function listOrAssignments(fromIso, toIso){
     return {id:x.id, day:x.day, room:x.room, role:x.role, note:x.note||'', person_key:p.person_key||null, name:p.name||'—', category:p.category||'', by:s.name||'—', at:x.updated_at};
   });
 }
-async function getNtfy(){
-  var r = await sb.from('app_state').select('value').eq('key','ntfy').maybeSingle();
-  if(r.error) throw r.error; return (r.data && r.data.value && r.data.value.topic) || '';
-}
-async function setNtfy(t){
-  var r = await sb.from('app_state').upsert({key:'ntfy', value:{topic:t}, updated_at:new Date().toISOString()});
-  if(r.error) throw r.error;
-}
-
 /* notifiche sul telefono: invio a mano (solo titolare) e stato per persona */
 async function staffAppStatus(){ var r = await sb.rpc('staff_app_status'); if(r.error) throw r.error; return r.data || []; }
 async function pushSend(body){
@@ -242,7 +233,6 @@ async function pushSend(body){
 async function latestAppVersion(){
   try{ var t = await (await fetch('./app.js?c='+Date.now(), {cache:'no-store'})).text(); var m = /APP_VERSION\s*=\s*'([^']+)'/.exec(t); return m ? m[1] : ''; }catch(e){ return ''; }
 }
-async function testNtfy(){ var r = await sb.rpc('send_test_notification'); if(r.error) throw r.error; }
 async function getNotifRules(){ var r = await sb.from('app_state').select('value').eq('key','notif_rules').maybeSingle(); if(r.error) throw r.error; return (r.data && r.data.value) || null; }
 async function setNotifRules(rules){ var r = await sb.rpc('set_notif_rules', {p_rules:rules}); if(r.error) throw r.error; return r.data; }
 // Settimane corrette dall'app (campo src = "app"): la pubblicazione dalla console le sostituirebbe con la versione del computer.
@@ -466,7 +456,7 @@ async function startAdmin(me){
     saveFile: saveFile,
     publishStaff: publishStaff, putLibrary: putLibrary, onlineWeeks: onlineWeeks,
     listAccess: listAccess, saveAccess: saveAccess, listOrAssignments: listOrAssignments, setAccessActive: setAccessActive,
-    getNtfy: getNtfy, setNtfy: setNtfy, testNtfy: testNtfy,
+    
     getNotifRules: getNotifRules, setNotifRules: setNotifRules,
     staffAppStatus: staffAppStatus, pushSend: pushSend, latestAppVersion: latestAppVersion
   };

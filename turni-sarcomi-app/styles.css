@@ -541,3 +541,6 @@ input,select,textarea{font-size:17px;}
 .edfoot{position:sticky; bottom:calc(-18px - env(safe-area-inset-bottom,0px)); z-index:3; background:var(--card); margin:0 -16px calc(-18px - env(safe-area-inset-bottom,0px)); padding:10px 16px calc(18px + env(safe-area-inset-bottom,0px)); border-top:1px solid var(--line); display:flex; flex-direction:column;}
 .edfoot .btn{width:100%;}
 .sheet > *{flex-shrink:0;}   /* le finestre molto lunghe scorrono: i blocchi interni non si schiacciano */
+.pid{margin:0 0 10px; padding:9px 12px; border-radius:12px; background:var(--ok-bg); font-size:14px}
+.pid span{color:var(--soft)} .pid small{color:var(--soft); font-weight:500}
+.vnote{margin:8px 0}

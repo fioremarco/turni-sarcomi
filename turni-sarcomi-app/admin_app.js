@@ -2033,7 +2033,7 @@ function openRequestsModal(){
   const q = id=> ov.querySelector('#'+id);
   q('closeReq').onclick = ()=> ov.remove();
   ov.addEventListener('click', e=>{ if(e.target===ov) ov.remove(); });
-  let filt = 'pending', fWho = '', fWk = 'all', fWkTouched = false;
+  let filt = 'pending', fWho = '', fCat = '', fWk = 'all', fWkTouched = false;
   const ymdL = d=> d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0');
   const monOfL = y=>{ const d = parseYmd(y); return ymdL(addDays(d, -dayIndexOf(d))); };
   const nextMonL = ()=>{ const t = new Date(); t.setHours(0,0,0,0); return ymdL(addDays(parseYmd(monOfL(ymdL(t))), 7)); };
@@ -2042,6 +2042,7 @@ function openRequestsModal(){
   const curWk = ()=> fWkTouched ? fWk : (filt==='pending' ? 'all' : nextMonL());
   const reqOk = (r, wk)=>{
     if(fWho && r.staffId!==fWho) return false;
+    if(fCat){ const sm = staff.find(x=>x.id===r.staffId); if(!sm || sm.cat!==fCat) return false; }
     if(wk!=='all'){ const e = ymdL(addDays(parseYmd(wk),6)); if(!reqItems(r).some(i=> i.d>=wk && i.d<=e)) return false; }
     return true;
   };
@@ -2053,10 +2054,12 @@ function openRequestsModal(){
     if(wk!=='all'){ if(wk<lo) lo = wk; if(wk>hi) hi = wk; }
     const weeks = []; for(let d = parseYmd(lo), e = parseYmd(hi); d<=e; d = addDays(d,7)) weeks.push(ymdL(d));
     const st = 'font:inherit;font-weight:600;padding:7px 9px;border:1px solid var(--line);border-radius:8px;min-width:0';
-    const people = staff.slice().sort((a,b)=> a.name.localeCompare(b.name,'it'));
+    const people = staff.filter(s=> !fCat || s.cat===fCat).sort((a,b)=> a.name.localeCompare(b.name,'it'));
     q('reqFilt').innerHTML =
+      `<label class="hint" style="display:flex;flex-direction:column;gap:3px;flex:1 1 150px">Categoria<select id="rfCat" style="${st}"><option value="">Tutte le categorie</option>${CATS.map(c=>`<option value="${c.id}"${fCat===c.id?' selected':''}>${c.label}</option>`).join('')}</select></label>`+
       `<label class="hint" style="display:flex;flex-direction:column;gap:3px;flex:1 1 170px">Persona<select id="rfWho" style="${st}"><option value="">Tutte le persone</option>${people.map(s=>`<option value="${escapeAttr(s.id)}"${fWho===s.id?' selected':''}>${escapeHtml(s.name)}${s.removed?' (rimosso)':''}</option>`).join('')}</select></label>`+
       `<label class="hint" style="display:flex;flex-direction:column;gap:3px;flex:2 1 260px">Settimana (sui giorni richiesti)<span style="display:flex;gap:6px"><button class="btn-small" id="rfPrev" aria-label="Settimana precedente">‹</button><select id="rfWk" style="${st};flex:1"><option value="all"${wk==='all'?' selected':''}>Tutte le settimane</option>${weeks.map(m=>`<option value="${m}"${wk===m?' selected':''}>${wkTxt(m)}${m===cur?' · questa':m===nxt?' · prossima':''}</option>`).join('')}</select><button class="btn-small" id="rfNext" aria-label="Settimana successiva">›</button></span></label>`;
+    q('rfCat').onchange = ()=>{ fCat = q('rfCat').value; if(fWho && fCat){ const sm = staff.find(x=>x.id===fWho); if(!sm || sm.cat!==fCat) fWho = ''; } renderFilt(); renderList(); };
     q('rfWho').onchange = ()=>{ fWho = q('rfWho').value; renderFilt(); renderList(); };
     q('rfWk').onchange = ()=>{ fWkTouched = true; fWk = q('rfWk').value; renderFilt(); renderList(); };
     const step = dir=>{
@@ -2074,10 +2077,10 @@ function openRequestsModal(){
     q('reqTabs').querySelectorAll('button').forEach(b=> b.onclick = ()=>{ filt = b.dataset.f; renderTabs(); renderFilt(); renderList(); });
   }
   function renderList(){
-    const wkSel = curWk(), filtered = (fWho || wkSel!=='all');
+    const wkSel = curWk(), filtered = (fWho || fCat || wkSel!=='all');
     const list = requests.filter(r=> (filt==='all' || r.status===filt) && reqOk(r, wkSel)).sort((a,b)=> (a.created<b.created?1:-1));
     q('reqCount').innerHTML = `${list.length} ${list.length===1?'richiesta':'richieste'}` + (filtered ? ' con questi filtri · <a href="#" id="rfReset" style="color:var(--accent);font-weight:700">Mostra tutto</a>' : '');
-    const rs = q('rfReset'); if(rs) rs.onclick = e=>{ e.preventDefault(); fWho = ''; fWk = 'all'; fWkTouched = true; renderFilt(); renderList(); };
+    const rs = q('rfReset'); if(rs) rs.onclick = e=>{ e.preventDefault(); fWho = ''; fCat = ''; fWk = 'all'; fWkTouched = true; renderFilt(); renderList(); };
     if(!list.length){ q('reqList').innerHTML = `<p class="hint" style="padding:14px 0">${filtered ? 'Nessuna richiesta con questi filtri.' : 'Nessuna richiesta in questa lista.'}</p>`; return; }
     q('reqList').innerHTML = list.map(r=>{
       const items = reqItems(r), ov2 = overlapNames(r);
@@ -2147,7 +2150,7 @@ function openRequestsModal(){
     }
     if(added) await saveRequests();
     q('reqImpMsg').textContent = `Importate ${added}` + (dup?`, già presenti ${dup}`:'') + (unk?`, persona non riconosciuta ${unk}`:'') + (bad?`, non valide ${bad}`:'') + (!added && !dup && !unk && !bad ? ' — nessun codice #RQ trovato' : '');
-    if(added){ q('reqPaste').value=''; filt='pending'; fWho=''; fWkTouched=false; renderTabs(); renderFilt(); renderList(); }
+    if(added){ q('reqPaste').value=''; filt='pending'; fWho=''; fCat=''; fWkTouched=false; renderTabs(); renderFilt(); renderList(); }
   }
   q('reqDoImport').onclick = ()=> importCodes(q('reqPaste').value);
   q('reqFile').onchange = async ()=>{
@@ -2178,7 +2181,7 @@ function openRequestsModal(){
     while(d<=end && items.length<62){ if(q('nrWeekend').checked || dayIndexOf(d)<5) items.push({d:ymdLocal(d), k, h}); d = addDays(d,1); }
     if(!items.length) return;
     requests.push({id:Date.now().toString(36)+Math.random().toString(36).slice(2,6), staffId:q('nrStaff').value, items, note:q('nrNote').value.trim(), status:'pending', adminNote:'', created:new Date().toISOString(), source:'manual'});
-    await saveRequests(); filt='pending'; fWho=''; fWkTouched=false; renderTabs(); renderFilt(); renderList();
+    await saveRequests(); filt='pending'; fWho=''; fCat=''; fWkTouched=false; renderTabs(); renderFilt(); renderList();
     q('nrFrom').value=''; q('nrTo').value=''; q('nrHours').value=''; q('nrNote').value='';
   };
   const hid = document.createElement('button'); hid.id = 'reqRefresh'; hid.hidden = true; hid.onclick = ()=>{ renderTabs(); renderList(); }; ov.appendChild(hid);
@@ -2361,9 +2364,7 @@ function openStaffAppModal(){
 
     <div class="rule-item" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:10px;background:#eef2f8">
       <b style="min-width:0">3 · Avviso sul telefono per le nuove richieste</b>
-      <span class="hint" style="margin:0">Quando arriva una richiesta il <b>titolare</b> riceve la notifica dell'app sul telefono: basta aver attivato le notifiche (nell'app: tuo nome → Impostazioni notifiche → Attiva). Gli altri amministratori la vedono nella scheda Richieste. <b>Facoltativo:</b> in aggiunta puoi usare l'app gratuita <b>ntfy</b> (tocca "+" e inserisci l'argomento qui sotto, un nome lungo e difficile da indovinare); se non ti serve lascia vuoto.</span>
-      <div style="display:flex;gap:8px;flex-wrap:wrap;align-items:center"><input id="ntTopic" placeholder="argomento segreto" autocapitalize="none" spellcheck="false" style="flex:1;min-width:220px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"><button class="btn-small" id="ntGen">Genera</button><button class="btn-small" id="ntSave">Salva</button><button class="btn-small" id="ntTest">Invia prova</button></div>
-      <span class="hint" id="ntMsg" style="margin:0"></span>
+      <span class="hint" style="margin:0">Quando arriva una richiesta il <b>titolare</b> riceve la notifica dell'app sul telefono: basta aver attivato le notifiche (nell'app: tuo nome → Impostazioni notifiche → Attiva). Gli altri amministratori la vedono nella scheda Richieste. Non serve nessun'altra app.</span>
     </div>
 
     <div class="rule-item" style="flex-direction:column;align-items:stretch;gap:8px;margin-top:10px;background:#fdf3e1">
@@ -2487,21 +2488,6 @@ function openStaffAppModal(){
   loadAccess();
 
   // --- notifiche
-  (async ()=>{ try{ q('ntTopic').value = await env.getNtfy() || ''; }catch(e){} })();
-  q('ntGen').onclick = ()=>{
-    const a = new Uint8Array(12); crypto.getRandomValues(a);
-    q('ntTopic').value = 'sarcomi-' + Array.from(a).map(b=>'abcdefghijklmnopqrstuvwxyz0123456789'[b%36]).join('');
-  };
-  q('ntSave').onclick = async ()=>{
-    const t = q('ntTopic').value.trim().replace(/[^A-Za-z0-9_-]/g,'');
-    try{ await env.setNtfy(t); q('ntTopic').value = t; q('ntMsg').textContent = t ? 'Salvato ✓ — ora iscriviti a questo argomento in ntfy.' : 'Notifiche disattivate.'; }
-    catch(e){ q('ntMsg').textContent = 'Non riuscito: ' + (e && e.message || 'errore'); }
-  };
-  q('ntTest').onclick = async ()=>{
-    try{ await env.testNtfy(); q('ntMsg').textContent = 'Prova inviata: controlla il telefono.'; }
-    catch(e){ q('ntMsg').textContent = 'Non riuscito: ' + (e && e.message || 'errore'); }
-  };
-
   // --- notifica manuale
   const PN_PRE = {
     des:{t:'Desiderata per la prossima settimana', x:'Ricordati di inviare le tue richieste (ferie, permessi, lezioni, congressi) dalla scheda Permessi.'},
