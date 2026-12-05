@@ -62,7 +62,7 @@ var ICON = {
 var sb = null;
 var S = {
   session:null, me:null, tab:'cal', loading:false, offline:false, loadedAt:null,
-  weeks:[], people:{}, cats:[], dir:[], approved:[], props:[], staffAll:[], bc:{aud:'all', pre:'', tab:'cal', title:'', text:''},
+  weeks:[], people:{}, cats:[], dir:[], approved:[], props:[], staffAll:[], bc:{aud:'all', pre:'', tab:'cal', title:'', text:'', ids:{}},
   cal:{view:'giorno', weekIdx:0, day:0, onlyMe:false},
   or:{mon:null, day:0, rows:[], rooms:null, err:'', room:'', p1:'', p2:'', selKey:'', rev:0, busy:false},
   solv:{rows:[], end:false, shown:15, mode:'all', yr:0, yrData:{}, yrBusy:false, s2:'', s3:'', sk:'', day:'', err:'', busy:false, selKey:'', rev:0},
@@ -283,7 +283,7 @@ function refresh(rerender){
     S.loading = false;
     if(S.revokedNow){ S.revokedNow = false; return revoked(); }
     if(rerender && S.me){ if(typingNow()) S.stale = true; else render(); }
-    updateBadge(); reportVersion();
+    updateBadge(); reportVersion(); setTimeout(maybePushPrompt, 1500);
     if(S.again){ S.again = false; return refresh(true); }
   }, function(e){ S.loading=false; S.again=false; throw e; });
 }
@@ -1049,33 +1049,37 @@ function reminderCard(){
   }
   return '<div class="h2">Notifiche sul telefono</div><div class="card"><div class="pad"><div class="note">Gli avvisi compaiono sempre dentro l\'app. Attivandole qui li ricevi anche come notifica del telefono, anche quando l\'app è chiusa. Va fatto una volta su ogni telefono.</div>'+inner+(P.msg?'<div class="note">'+esc(P.msg)+'</div>':'')+'</div></div>';
 }
+/* attivazione notifiche (usata dalla scheda Impostazioni e dal popup): restituisce una promessa; in caso di errore il messaggio è già in italiano */
+function pushEnable(say){
+  var P = S.push;
+  // ogni passaggio ha un tempo massimo e dice dove si ferma: così non resta mai un pulsante grigio senza spiegazione
+  function lim(p, ms, msg){ return new Promise(function(res, rej){ var t = setTimeout(function(){ rej(new Error(msg)); }, ms); Promise.resolve(p).then(function(v){ clearTimeout(t); res(v); }, function(e){ clearTimeout(t); rej(e); }); }); }
+  say('Passo 1 di 3: chiedo il permesso per le notifiche…');
+  return lim(Notification.requestPermission(), 60000, 'Non è comparsa (o non hai risposto a) la richiesta di permesso. Controlla nelle impostazioni del telefono che le notifiche di questa app siano consentite, poi riprova.').then(function(perm){
+    if(perm!=='granted') throw new Error('Permesso non concesso: senza il consenso non posso mandarti le notifiche. Riattivalo dalle impostazioni del telefono per questa app.');
+    say('Passo 2 di 3: preparo l\'app…');
+    return lim(navigator.serviceWorker.ready, 10000, 'L\'app non è ancora pronta. Chiudila completamente, riaprila e riprova.');
+  }).then(function(reg){
+    say('Passo 3 di 3: collego il telefono al servizio notifiche…');
+    return lim(reg.pushManager.getSubscription().then(function(sub){ return sub || reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64u(P.key)}); }), 30000,
+      'Il telefono non riesce a collegarsi al servizio notifiche di Google. Cause frequenti: Wi-Fi dell\'ospedale che blocca le notifiche (prova con i dati mobili), risparmio batteria che limita l\'app, servizi Google Play non aggiornati. Poi riprova.');
+  }).then(function(sub){
+    var j = sub.toJSON(), k = j.keys || {};
+    return sb.rpc('save_push', {p_endpoint:j.endpoint, p_p256dh:k.p256dh, p_auth:k.auth});
+  }).then(function(r){
+    if(r.error) throw r.error;
+    P.on = true;
+  }).catch(function(e){
+    var m = errMsg(e);
+    if(e && (e.name==='AbortError' || /push service|registration failed/i.test(String(e.message||'')))) m = 'Il telefono non riesce a collegarsi al servizio notifiche di Google. Prova con i dati mobili invece del Wi-Fi dell\'ospedale, controlla che i servizi Google Play siano aggiornati e che l\'app non sia limitata dal risparmio batteria, poi riprova.';
+    throw new Error(m);
+  });
+}
 function bindReminder(){
   var b, P = S.push;
   if((b=$('pushOn'))) b.onclick = function(){
-    // ogni passaggio ha un tempo massimo e dice dove si ferma: così non resta mai un pulsante grigio senza spiegazione
-    function lim(p, ms, msg){ return new Promise(function(res, rej){ var t = setTimeout(function(){ rej(new Error(msg)); }, ms); Promise.resolve(p).then(function(v){ clearTimeout(t); res(v); }, function(e){ clearTimeout(t); rej(e); }); }); }
-    function say(m){ P.msg = m; if(S.tab==='set') render(); }
-    P.busy = true; say('Passo 1 di 3: chiedo il permesso per le notifiche…');
-    lim(Notification.requestPermission(), 60000, 'Non è comparsa (o non hai risposto a) la richiesta di permesso. Controlla nelle impostazioni del telefono che le notifiche di questa app siano consentite, poi riprova.').then(function(perm){
-      if(perm!=='granted') throw new Error('Permesso non concesso: senza il consenso non posso mandarti le notifiche. Riattivalo dalle impostazioni del telefono per questa app.');
-      say('Passo 2 di 3: preparo l\'app…');
-      return lim(navigator.serviceWorker.ready, 10000, 'L\'app non è ancora pronta. Chiudila completamente, riaprila e riprova.');
-    }).then(function(reg){
-      say('Passo 3 di 3: collego il telefono al servizio notifiche…');
-      return lim(reg.pushManager.getSubscription().then(function(sub){ return sub || reg.pushManager.subscribe({userVisibleOnly:true, applicationServerKey:b64u(P.key)}); }), 30000,
-        'Il telefono non riesce a collegarsi al servizio notifiche di Google. Cause frequenti: Wi-Fi dell\'ospedale che blocca le notifiche (prova con i dati mobili), risparmio batteria che limita l\'app, servizi Google Play non aggiornati. Poi riprova.');
-    }).then(function(sub){
-      var j = sub.toJSON(), k = j.keys || {};
-      return sb.rpc('save_push', {p_endpoint:j.endpoint, p_p256dh:k.p256dh, p_auth:k.auth});
-    }).then(function(r){
-      if(r.error) throw r.error;
-      P.on = true; P.busy = false; P.msg = 'Fatto: da ora ricevi le notifiche su questo telefono.'; render();
-    }).catch(function(e){
-      P.busy = false;
-      var m = errMsg(e);
-      if(e && (e.name==='AbortError' || /push service|registration failed/i.test(String(e.message||'')))) m = 'Il telefono non riesce a collegarsi al servizio notifiche di Google. Prova con i dati mobili invece del Wi-Fi dell\'ospedale, controlla che i servizi Google Play siano aggiornati e che l\'app non sia limitata dal risparmio batteria, poi riprova.';
-      P.msg = m; render();
-    });
+    P.busy = true; var say = function(m){ P.msg = m; if(S.tab==='set') render(); }; say('');
+    pushEnable(say).then(function(){ P.busy = false; P.msg = 'Fatto: da ora ricevi le notifiche su questo telefono.'; render(); }, function(e){ P.busy = false; P.msg = e.message; render(); });
   };
   if((b=$('pushOff'))) b.onclick = function(){
     P.busy = true; P.msg = ''; render();
@@ -1093,6 +1097,38 @@ function bindReminder(){
     }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok) throw new Error(j.error || 'Il servizio di invio non risponde (controlla la Parte J della guida).'); return j; }); })
       .then(function(j){ P.busy = false; P.msg = j.sent ? 'Prova inviata: la notifica arriva entro pochi secondi.' : 'Nessun telefono registrato per te: disattiva e riattiva le notifiche.'; render(); })
       .catch(function(e){ P.busy = false; P.msg = errMsg(e); render(); });
+  };
+}
+/* popup "attiva le notifiche": compare una volta per ogni nuova versione dell'app, solo a chi non le ha ancora attivate */
+function ppKey(){ return 'turni.pp.'+(S.me?S.me.id:''); }
+function maybePushPrompt(){
+  if(!S.me || !S.push.key || S.offline || S.ppDone || S.ppBusy) return;
+  if(lsGet(ppKey())===APP_VERSION){ S.ppDone = true; return; }
+  if(document.querySelector('.veil') || typingNow()) return;       // riprova al prossimo aggiornamento dati
+  S.ppBusy = true;
+  var go = function(on){ S.ppBusy = false; S.ppDone = true; if(on){ lsSet(ppKey(), APP_VERSION); return; } if(document.querySelector('.veil')) { S.ppDone = false; return; } pushPrompt(); };
+  if(!pushSupported()){ go(false); return; }
+  if(Notification.permission==='granted'){
+    navigator.serviceWorker.ready.then(function(reg){ return reg.pushManager.getSubscription(); }).then(function(sub){ S.push.on = !!sub; go(!!sub); }, function(){ go(false); });
+  } else go(false);
+}
+function pushPrompt(){
+  var P = S.push, can = pushSupported(), denied = can && Notification.permission==='denied';
+  var uses = '<ul class="ppl"><li><b>I turni del giorno</b> e dei giorni successivi, sempre a portata di telefono</li><li><b>Il promemoria</b> per inviare le tue richieste (ferie, permessi, lezioni, congressi) prima della chiusura</li><li><b>L\'esito delle tue richieste</b>: approvata o non approvata, appena il titolare decide</li><li><b>Gli avvisi del reparto</b> scritti dal titolare, anche solo per te</li><li><b>Le modifiche ai turni già pubblicati</b> della settimana: se un turno cambia dopo la pubblicazione lo vieni a sapere subito, senza dover riaprire il calendario</li></ul>';
+  var how = !can ? '<div class="note">Per riceverle installa prima l\'app: nel browser tocca <b>Condividi</b> (iPhone) o <b>⋮</b> (Android) → <b>Aggiungi a schermata Home</b>, poi riaprila da lì e accetta le notifiche. Su iPhone serve iOS 16.4 o successivo.</div>'
+    : denied ? '<div class="note">Le notifiche di questa app risultano <b>bloccate</b> sul telefono: riattivale dalle impostazioni del telefono (o del browser) per questo sito, poi torna qui.</div>'
+    : '<div class="note">Si attiva in pochi secondi, una volta sola per telefono. Puoi disattivarle quando vuoi da <b>Profilo → Impostazioni notifiche</b>.</div>';
+  var sh = sheet('<h3>🔔 Novità: attiva le notifiche</h3><div class="note">Con le notifiche l\'app ti avvisa sul telefono anche quando è chiusa. Ti servono per:</div>'+uses+how+'<div class="note" id="ppMsg" role="status"></div>'+
+    (can && !denied ? '<button class="btn" id="ppOn">Attiva ora</button>' : '')+'<button class="btn alt" id="ppLater">'+(can && !denied ? 'Più tardi' : 'Ho capito')+'</button>', function(){ lsSet(ppKey(), APP_VERSION); });
+  var msg = function(t){ var m = $('ppMsg'); if(m) m.textContent = t; };
+  $('ppLater').onclick = sh.close;
+  var on = $('ppOn');
+  if(on) on.onclick = function(){
+    on.disabled = true; $('ppLater').disabled = true; P.busy = true;
+    pushEnable(msg).then(function(){
+      P.busy = false; msg('✓ Fatto: da ora ricevi le notifiche su questo telefono.');
+      on.style.display = 'none'; var l = $('ppLater'); l.disabled = false; l.textContent = 'Chiudi'; if(S.tab==='set') render();
+    }, function(e){ P.busy = false; msg(e.message); on.disabled = false; on.textContent = 'Riprova'; $('ppLater').disabled = false; });
   };
 }
 if('serviceWorker' in navigator) navigator.serviceWorker.addEventListener('message', function(e){ if(e.data && e.data.go && /^(cal|perm|sala|solv|req)$/.test(e.data.go)) goTab(e.data.go); });
@@ -1609,8 +1645,48 @@ function planCopyPrev(){
   if(!n){ toast('La settimana precedente è vuota'); delete P.draft[base.mon]; delete P.cells[base.mon]; delete P.base[base.mon]; return; }
   P.err = ''; render();
 }
+/* chi ha cambiato turno rispetto alla versione già pubblicata: {idPersona:[giorni 0-6]} */
+function planChanged(base, dr){
+  var out = {}, ids = {}, k, d;
+  Object.keys((base && base.days) || {}).forEach(function(i){ ids[i] = 1; }); Object.keys((dr && dr.days) || {}).forEach(function(i){ ids[i] = 1; });
+  Object.keys(ids).forEach(function(id){
+    var a = (base.days && base.days[id]) || [], b = (dr.days && dr.days[id]) || [];
+    for(d=0; d<7; d++){ if(JSON.stringify(a[d]||[]) !== JSON.stringify(b[d]||[])){ (out[id] = out[id] || []).push(d); } }
+  });
+  return out;
+}
+/* dopo aver aggiornato una settimana già pubblicata: propone di avvisare con una notifica chi ha cambiato turno */
+function notifyChangedSheet(mon, changed){
+  var ids = Object.keys(changed).filter(function(id){ return S.staffAll.some(function(x){ return x.id===id && x.active; }); });
+  if(!ids.length) return;
+  var line = function(id){ return changed[id].map(function(d){ return D_SHORT[d]+' '+addD(pYmd(mon),d).getDate(); }).join(', '); };
+  var sh = sheet('<h3>Avvisare chi ha cambiato turno?</h3><div class="note">Hai aggiornato una settimana già pubblicata. Posso mandare una <b>notifica sul telefono</b> alle persone il cui turno è cambiato (arriva solo a chi ha attivato le notifiche).</div>'+
+    '<div class="bcpick" style="max-height:200px">'+ids.map(function(id){ return '<label class="bcp"><input type="checkbox" data-nid="'+esc(id)+'" checked> <span>'+esc(nameOfStaff(id))+'</span> <small>'+esc(line(id))+'</small></label>'; }).join('')+'</div>'+
+    '<div class="note" id="ncMsg" role="status"></div><button class="btn" id="ncGo">Invia le notifiche</button><button class="btn alt" id="ncNo">Non avvisare</button>');
+  var msg = function(t){ var m = $('ncMsg'); if(m) m.textContent = t; };
+  $('ncNo').onclick = sh.close;
+  $('ncGo').onclick = function(){
+    var go = this, pick = [].slice.call(sh.el.querySelectorAll('input[data-nid]')).filter(function(c){ return c.checked; }).map(function(c){ return c.getAttribute('data-nid'); });
+    if(!pick.length){ msg('Scegli almeno una persona.'); return; }
+    go.disabled = true; $('ncNo').disabled = true; var okN = 0, noPush = 0, bad = '', i = 0;
+    (function next(){
+      if(i>=pick.length){
+        msg('Inviate '+okN+' notific'+(okN===1?'a':'he')+(noPush?' ('+noPush+' person'+(noPush===1?'a non ha':'e non hanno')+' le notifiche attive)':'')+'.'+bad);
+        go.style.display = 'none'; var n = $('ncNo'); n.disabled = false; n.textContent = 'Chiudi'; return;
+      }
+      var id = pick[i++];
+      msg('Invio '+i+' di '+pick.length+'…');
+      pushCall({manual:true, dry:false, audience:'persone', ids:[id], title:'Il tuo turno è cambiato', text:'Turni aggiornati: '+line(id)+'. Apri il calendario per vedere il nuovo turno.', tab:'cal'}).then(function(r){
+        if(r.con_notifiche) okN++; else noPush++;
+      }, function(e){
+        bad = ' Errore: '+(/non valid|audience/i.test(e.message||'') ? 'per le notifiche a persone singole va aggiornata la funzione “reminder” su Supabase (Guida v2.35).' : (e.message||'sconosciuto')); i = pick.length;
+      }).then(next);
+    })();
+  };
+}
 function progPublish(){
   var P = S.plan, base = planBase(), dr = P.draft[base.mon]; if(!dr || P.busy) return;
+  var changed = base.virtual ? {} : planChanged(base, dr), pubMon = base.mon;
   P.busy = true; P.err = ''; render();
   sb.from('weeks').select('version,published_at').eq('mon', base.mon).maybeSingle().then(function(r0){
     if(r0.error) throw r0.error;
@@ -1621,7 +1697,8 @@ function progPublish(){
   }).then(function(r){
     if(r.error) throw r.error;
     delete P.draft[base.mon]; delete P.cells[base.mon]; delete P.base[base.mon]; P.busy = false;
-    toast((base.virtual?'Settimana pubblicata ✓':'Turni aggiornati ✓')+' (v.'+(r.data && r.data.v)+')'); return refresh(true);
+    toast((base.virtual?'Settimana pubblicata ✓':'Turni aggiornati ✓')+' (v.'+(r.data && r.data.v)+')');
+    return refresh(true).then(function(){ if(S.push.key && isTit() && Object.keys(changed).length) notifyChangedSheet(pubMon, changed); });
   }).catch(function(e){ P.busy = false; P.err = errMsg(e); toast('Non pubblicata: '+P.err); render(); });
 }
 
@@ -1709,7 +1786,7 @@ function bindPlan(){
 /* =====================================================================
    Solventi AG (profilo aggiuntivo): assegnazione di secondo e terzo operatore, storico e riepilogo dell'anno solare
    ===================================================================== */
-var APP_VERSION = 'v2.34';
+var APP_VERSION = 'v2.35';
 var MESI_L = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
 function solvOn(ds){ return S.solv.rows.filter(function(x){ return x.day===ds; })[0] || null; }
 function pct1(x){ return (Math.round(x*10)/10).toFixed(1).replace('.',','); }
@@ -1842,11 +1919,21 @@ function pushCall(body){
     return fetch(CFG.SUPABASE_URL.replace(/\/$/,'')+'/functions/v1/reminder', {method:'POST', headers:{'Content-Type':'application/json', 'Authorization':'Bearer '+tok, 'apikey':CFG.SUPABASE_ANON_KEY}, body:JSON.stringify(body)});
   }).then(function(r){ return r.json().catch(function(){ return {}; }).then(function(j){ if(!r.ok || j.error) throw new Error(j.error || 'Il servizio di invio non risponde'); return j; }); });
 }
+var CAT_LBL = {chirurgo:'Chirurghi', specializzando:'Specializzandi', datamanager:'Supporto'};
+function bcPeopleHtml(){
+  var B = S.bc, list = (S.staffAll||[]).filter(function(x){ return x.active; }), n = Object.keys(B.ids).filter(function(k){ return B.ids[k]; }).length;
+  return '<div class="field"><label for="bcFind">Scegli le persone <small id="bcSel">'+(n?n+' scelt'+(n===1?'a':'e'):'nessuna scelta')+'</small></label>'+
+    '<input type="search" id="bcFind" placeholder="Cerca per nome" autocomplete="off">'+
+    '<div class="bcpick" id="bcPick">'+list.map(function(x){
+      return '<label class="bcp" data-n="'+esc((x.name||'').toLowerCase())+'"><input type="checkbox" data-bcid="'+esc(x.id)+'"'+(B.ids[x.id]?' checked':'')+'> <span>'+esc(x.name)+'</span>'+(x.category?' <small>'+esc(CAT_LBL[x.category]||x.category)+'</small>':'')+'</label>';
+    }).join('')+'</div></div>';
+}
 function bcHtml(){
   var B = S.bc;
   return '<div class="h2">Avviso a tutti</div><div class="card"><div class="pad">'+
     '<div class="note">Scrivi un messaggio: arriva come <b>notifica sul telefono</b> a chi ha attivato le notifiche nell\'app (tocca la notifica per aprire l\'app).</div>'+
-    '<div class="field"><label for="bcAud">A chi</label><select id="bcAud">'+[['all','Tutti'],['chirurghi','Solo chirurghi'],['specializzandi','Solo specializzandi'],['datamanager','Solo personale di supporto'],['no_requests','Chi non ha ancora inviato richieste questa settimana']].map(function(o){ return '<option value="'+o[0]+'"'+(B.aud===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
+    '<div class="field"><label for="bcAud">A chi</label><select id="bcAud">'+[['all','Tutti'],['chirurghi','Solo chirurghi'],['specializzandi','Solo specializzandi'],['datamanager','Solo personale di supporto'],['no_requests','Chi non ha ancora inviato richieste questa settimana'],['persone','Persone singole (le scelgo io)…']].map(function(o){ return '<option value="'+o[0]+'"'+(B.aud===o[0]?' selected':'')+'>'+o[1]+'</option>'; }).join('')+'</select></div>'+
+    (B.aud==='persone' ? bcPeopleHtml() : '')+
     '<div class="field"><label for="bcPre">Modello (facoltativo)</label><select id="bcPre"><option value="">Scrivo io il testo</option>'+Object.keys(BC_PRE).map(function(k){ return '<option value="'+k+'"'+(B.pre===k?' selected':'')+'>'+esc(BC_PRE[k].t)+'</option>'; }).join('')+'</select></div>'+
     '<div class="field"><label for="bcT">Titolo</label><input type="text" id="bcT" maxlength="80" placeholder="Es. Riunione di reparto" value="'+esc(B.title)+'"></div>'+
     '<div class="field"><label for="bcX">Testo <small id="bcCnt">'+B.text.length+'/240</small></label><textarea id="bcX" rows="3" maxlength="240" placeholder="Il messaggio che leggeranno">'+esc(B.text)+'</textarea></div>'+
@@ -1856,33 +1943,42 @@ function bcHtml(){
 function bindBc(){
   var B = S.bc, b, msg = function(t){ var m = $('bcMsg'); if(m) m.textContent = t; };
   if(!$('bcSend')) return;
-  var body = function(dry){ return {manual:true, dry:dry, audience:B.aud, title:B.title.trim(), text:B.text.trim(), tab:B.tab}; };
-  var sum = function(r){ return r.persone+' person'+(r.persone===1?'a':'e')+' nel gruppo, '+r.con_notifiche+' con notifiche attive sul telefono'+(r.senza_notifiche && r.senza_notifiche.length ? '; senza notifiche: '+r.senza_notifiche.slice(0,12).join(', ')+(r.senza_notifiche.length>12?'…':'') : ''); };
+  var chosen = function(){ return Object.keys(B.ids).filter(function(k){ return B.ids[k]; }); };
+  var body = function(dry){ var o = {manual:true, dry:dry, audience:B.aud, title:B.title.trim(), text:B.text.trim(), tab:B.tab}; if(B.aud==='persone') o.ids = chosen(); return o; };
+  var errTxt = function(e){ var m = (e && e.message) || 'errore'; return /non valid|Audience|audience/i.test(m) && B.aud==='persone' ? 'Per scrivere a persone singole va aggiornata la funzione “reminder” su Supabase (vedi la Guida, aggiornamento v2.35).' : m; };
+  var sum = function(r){ return r.persone+' person'+(r.persone===1?'a':'e')+(B.aud==='persone'?' scelt'+(r.persone===1?'a':'e'):' nel gruppo')+', '+r.con_notifiche+' con notifiche attive sul telefono'+(r.senza_notifiche && r.senza_notifiche.length ? '; senza notifiche: '+r.senza_notifiche.slice(0,12).join(', ')+(r.senza_notifiche.length>12?'…':'') : ''); };
   function disarm(){ var s = $('bcSend'); if(s){ s.dataset.arm=''; s.textContent='Invia'; } }
-  $('bcAud').onchange = function(){ B.aud = this.value; disarm(); };
+  $('bcAud').onchange = function(){ B.aud = this.value; disarm(); render(); };
+  if($('bcPick')){
+    var cnt = function(){ var n = chosen().length, c = $('bcSel'); if(c) c.textContent = n ? n+' scelt'+(n===1?'a':'e') : 'nessuna scelta'; };
+    var boxes = $('bcPick').querySelectorAll('input[data-bcid]');
+    for(var i=0;i<boxes.length;i++){ boxes[i].onchange = function(){ B.ids[this.getAttribute('data-bcid')] = this.checked; cnt(); disarm(); }; }
+    $('bcFind').oninput = function(){ var q = this.value.trim().toLowerCase(), rows = $('bcPick').querySelectorAll('.bcp'); for(var j=0;j<rows.length;j++) rows[j].style.display = (!q || rows[j].getAttribute('data-n').indexOf(q)>=0) ? '' : 'none'; };
+  }
   $('bcTab').onchange = function(){ B.tab = this.value; };
   $('bcPre').onchange = function(){ B.pre = this.value; var p = BC_PRE[B.pre]; if(p){ B.title = p.t; B.text = p.x; B.tab = p.tab; } disarm(); render(); };
   $('bcT').oninput = function(){ B.title = this.value; disarm(); };
   $('bcX').oninput = function(){ B.text = this.value; var c = $('bcCnt'); if(c) c.textContent = this.value.length+'/240'; disarm(); };
-  $('bcDry').onclick = function(){ msg('Controllo…'); pushCall(body(true)).then(function(r){ msg(sum(r)); }, function(e){ msg('Non riuscito: '+(e.message||'errore')); }); };
+  $('bcDry').onclick = function(){ msg('Controllo…'); pushCall(body(true)).then(function(r){ msg(sum(r)); }, function(e){ msg('Non riuscito: '+errTxt(e)); }); };
   $('bcSend').onclick = function(){
     var s = this;
+    if(B.aud==='persone' && !chosen().length){ msg('Scegli almeno una persona.'); return; }
     if(!B.title.trim() || !B.text.trim()){ msg('Scrivi titolo e testo.'); return; }
     if(s.dataset.arm==='1'){
       s.disabled = true; msg('Invio in corso…');
       pushCall(body(false)).then(function(r){
         msg('Inviata a '+r.con_notifiche+' person'+(r.con_notifiche===1?'a':'e')+' ('+r.inviati+' telefon'+(r.inviati===1?'o':'i')+')'+(r.falliti?', '+r.falliti+' non riusciti':'')+'.');
         toast('Avviso inviato ✓');
-      }, function(e){ msg('Non riuscito: '+(e.message||'errore')); }).then(function(){ s.disabled = false; disarm(); });
+      }, function(e){ msg('Non riuscito: '+errTxt(e)); }).then(function(){ s.disabled = false; disarm(); });
       return;
     }
     s.disabled = true; msg('Controllo i destinatari…');
     pushCall(body(true)).then(function(r){
       s.disabled = false;
-      if(!r.con_notifiche){ msg('Nessuno nel gruppo ha attivato le notifiche sul telefono: non invio nulla. '+sum(r)); return; }
+      if(!r.con_notifiche){ msg((B.aud==='persone'?'Nessuna delle persone scelte ha':'Nessuno nel gruppo ha')+' attivato le notifiche sul telefono: non invio nulla. '+sum(r)); return; }
       s.dataset.arm = '1'; s.textContent = 'Conferma: invia a '+r.con_notifiche+' person'+(r.con_notifiche===1?'a':'e');
       msg('Controlla il testo. Premi di nuovo per inviare: non si può annullare. '+sum(r));
-    }, function(e){ s.disabled = false; msg('Non riuscito: '+(e.message||'errore')); });
+    }, function(e){ s.disabled = false; msg('Non riuscito: '+errTxt(e)); });
   };
 }
 function admHtml(){
