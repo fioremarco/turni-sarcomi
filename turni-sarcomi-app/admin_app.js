@@ -372,18 +372,21 @@ const syncConflicts = new Set();   // settimane (lunedì, AAAA-MM-GG) cambiate s
 function entriesSig(ent){          // impronta dei soli testi: serve a capire se la copia di lavoro è diversa dall'ultima pubblicata
   const o = {};
   Object.keys(ent||{}).sort().forEach(id=>{
-    const days = [0,1,2,3,4,5,6].map(d=> ((ent[id]||[])[d]||[]).map(l=>lineText(l).trim().toLowerCase()).sort().join('¦'));
+    const days = [0,1,2,3,4,5,6].map(d=> ((ent[id]||[])[d]||[]).filter(l=> !(l && typeof l==='object' && l.r)).map(l=>lineText(l).trim().toLowerCase()).sort().join('¦'));   // le voci nate da richieste approvate non contano come modifiche a mano
     if(days.some(x=>x)) o[id] = days;
   });
   return JSON.stringify(o);
 }
 function linesFromApp(cells, existing){
   const pool = (existing||[]).slice();
-  return (cells||[]).map(c=>{
+  const out = (cells||[]).map(c=>{
     const t = String(Array.isArray(c) ? c[0] : c).trim();
     const i = pool.findIndex(l=> lineText(l).trim().toLowerCase()===t.toLowerCase());
     return i>=0 ? pool.splice(i,1)[0] : makeLine(t, null);   // una voce già presente tiene il suo colore e i suoi dati
   });
+  // le voci nate dall'approvazione di una richiesta (Ferie, Permesso…) restano, se la richiesta è ancora approvata: l'app le mostra comunque
+  pool.forEach(l=>{ if(l && typeof l==='object' && l.r && (typeof requests!=='undefined' ? requests : []).some(q=> q.id===l.r && q.status==='approved')) out.push(l); });
+  return out;
 }
 function entriesFromApp(wdata, base){
   const out = normalizeEntries(base||{});
@@ -430,6 +433,8 @@ async function syncFromApp(force){
     lastSyncAt = Date.now();
     if(n){
       if(curChanged){ await loadWeek(); }
+      const rest = await restoreApprovedLines();
+      if(rest){ showStatusMsg('Rimesse '+rest+' voci di richieste approvate (ferie/permessi): pubblica la settimana per renderle visibili anche nella versione pubblicata.'); }
       renderGrid(); await renderPubInfo(); await refreshCounters();
       showStatusMsg(n===1 ? 'Acquisita una settimana modificata dall\'app' : `Acquisite ${n} settimane modificate dall'app`);
     }
@@ -1706,16 +1711,16 @@ async function removeRequestLines(id){
   }
   return touched;
 }
-async function addRequestLines(r){
+async function addRequestLines(r, minD){
   const byWeek = new Map();
-  reqItems(r).forEach(it=>{
+  reqItems(r).filter(it=> !minD || it.d>=minD).forEach(it=>{
     const d = parseYmd(it.d); const mon = getMonday(d); const k = isoDate(mon);
     if(!byWeek.has(k)) byWeek.set(k, {mon, list:[]});
     byWeek.get(k).list.push({di: dayIndexOf(d), text: itemText(it)});
   });
-  let published = 0;
+  let published = 0, added = 0;
   for(const {mon, list} of byWeek.values()){
-    await mutateWeek(mon, ent=>{
+    const chg = await mutateWeek(mon, ent=>{
       if(!ent[r.staffId]) ent[r.staffId] = [[],[],[],[],[],[],[]];
       let ch = false;
       list.forEach(({di, text})=>{
@@ -1724,9 +1729,23 @@ async function addRequestLines(r){
       });
       return ch;
     });
+    if(chg) added++;
     try{ const h = await loadKey(publishedKey(mon), []); if(h && h.length) published++; }catch(e){}
   }
-  return {weeks: byWeek.size, published};
+  return {weeks: byWeek.size, published, added};
+}
+/* le richieste approvate che mancano nei turni (da questa settimana in poi) vengono rimesse: serve se un'importazione dall'app le aveva tolte */
+async function restoreApprovedLines(){
+  let n = 0;
+  try{
+    const minD = isoDate(getMonday(new Date()));
+    for(const r of requests){
+      if(r.status!=='approved') continue;
+      const info = await addRequestLines(r, minD);
+      if(info && info.added) n += info.added;
+    }
+  }catch(e){ console.error('restore', e); }
+  return n;
 }
 async function writeDecision(r){
   if(!env.db) return;
@@ -1760,7 +1779,7 @@ function cleanIncoming(d){
   const to = String(d.to||d.from); if(to < d.from) return null;
   return Object.assign(base, {type:d.type, from:d.from, to, hours:String(d.hours||'').slice(0,40), weekend:false});
 }
-let remoteBusy = false, remoteQueue = null;
+let remoteBusy = false, remoteQueue = null, restoredOnce = false;
 async function mergeRemote(snap){
   if(remoteBusy){ remoteQueue = snap; return; }
   remoteBusy = true;
@@ -1788,6 +1807,11 @@ async function mergeRemote(snap){
       const ov = document.getElementById('reqRefresh'); if(ov) ov.click();
     }
   }catch(e){ console.error('rq', e); }
+  if(!restoredOnce){
+    restoredOnce = true;
+    const rest = await restoreApprovedLines();
+    if(rest){ try{ renderGrid(); await refreshCounters(); }catch(e){} showStatusMsg('Rimesse '+rest+' voci di richieste approvate (ferie/permessi) che mancavano nei turni: pubblica le settimane interessate.'); }
+  }
   lastTickAt = Date.now(); try{ updateStatusBar(); }catch(e){}
   remoteBusy = false;
   if(remoteQueue){ const q = remoteQueue; remoteQueue = null; mergeRemote(q); }
