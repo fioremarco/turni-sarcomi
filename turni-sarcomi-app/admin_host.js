@@ -254,12 +254,13 @@ async function onlineWeeks(){
 }
 /* giorni di richieste approvate che il titolare ha scelto di NON mostrare nella settimana pubblicata (l'app li omette dal calendario) */
 async function putHidden(items){
-  var r = await sb.from('app_state').upsert({key:'hidden_items', value:{items:items, at:new Date().toISOString()}, updated_at:new Date().toISOString()});
-  if(r && r.error) throw r.error;
+  var at = new Date().toISOString();
+  var r = await sb.from('app_state').upsert({key:'hidden_items', value:{items:items, at:at}, updated_at:at});
+  if(r && r.error) throw r.error; return at;
 }
 async function getHidden(){
   var r = await sb.from('app_state').select('value').eq('key','hidden_items').maybeSingle();
-  if(r.error) throw r.error; return (r.data && r.data.value && r.data.value.items) || [];
+  if(r.error) throw r.error; var v = r.data && r.data.value || {}; return {items:v.items||[], at:v.at||''};
 }
 async function publishStaff(payload, auto, force){
   // libreria dei turni: serve all'app per la Programmazione (nomi e colori della console)

@@ -369,10 +369,10 @@ async function renderPubInfo(){
 // ---- le modifiche fatte dall'app (Programmazione) vengono acquisite dalla console: si può programmare da una o dall'altra, in qualsiasi ordine
 let syncBusy = false, lastSyncAt = 0;
 const syncConflicts = new Set();   // settimane (lunedì, AAAA-MM-GG) cambiate sia dall'app sia qui, non ancora pubblicate
-function entriesSig(ent){          // impronta dei soli testi: serve a capire se la copia di lavoro è diversa dall'ultima pubblicata
+function entriesSig(ent, mon){          // impronta dei soli testi: serve a capire se la copia di lavoro è diversa dall'ultima pubblicata
   const o = {};
   Object.keys(ent||{}).sort().forEach(id=>{
-    const days = [0,1,2,3,4,5,6].map(d=> ((ent[id]||[])[d]||[]).filter(l=> !(l && typeof l==='object' && l.r)).map(l=>lineText(l).trim().toLowerCase()).sort().join('¦'));   // le voci nate da richieste approvate non contano come modifiche a mano
+    const days = [0,1,2,3,4,5,6].map(d=> ((ent[id]||[])[d]||[]).filter(l=> !(l && typeof l==='object' && l.r) && !(mon && lineReqId(l, id, ymdLocal(addDays(mon,d))))).map(l=>lineText(l).trim().toLowerCase()).sort().join('¦'));   // le voci nate da richieste approvate non contano come modifiche a mano
     if(days.some(x=>x)) o[id] = days;
   });
   return JSON.stringify(o);
@@ -406,22 +406,36 @@ function rolesFromApp(wdata, current){
   return out;
 }
 /* i giorni nascosti possono essere cambiati anche dall'app (Programmazione): la console li legge e li fa suoi */
-let hidBusy = false;
+let hidBusy = false, hidAt = null;   // hidAt: istante dell'ultima scrittura dei «giorni nascosti» su archivio che questa console conosce
+function hidListLocal(){
+  const items = [];
+  requests.forEach(r=>{ if(r.status!=='approved' || !Array.isArray(r.hidden) || !/^[0-9a-f]{32}$/.test(r.id)) return;
+    const u = r.id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'); r.hidden.forEach(d=> items.push(u+'|'+d)); });
+  return items;
+}
 async function pullHidden(){
   if(!env.getHidden || hidBusy) return false;
-  let items; try{ items = await env.getHidden(); }catch(e){ return false; }
+  let rem; try{ rem = await env.getHidden(); }catch(e){ return false; }
+  if(hidAt===null) hidAt = (await loadKey('hiddenAt', '')) || '';
+  const remAt = (rem && rem.at) || '', items = (rem && rem.items) || [];
+  if(remAt===hidAt || !remAt){
+    // l'archivio è uguale a ciò che questa console ha scritto (o è ancora vuoto): se differisce (scrittura non riuscita), lo riallineo
+    if(JSON.stringify(items.slice().sort())!==JSON.stringify(hidListLocal().sort())){ try{ await persistHidden(); }catch(e){} }
+    return false;
+  }
   const map = {};
-  (items||[]).forEach(k=>{ const m = /^([0-9a-f-]{36})\|(\d{4}-\d{2}-\d{2})$/.exec(k); if(m) (map[m[1].replace(/-/g,'')] = map[m[1].replace(/-/g,'')] || []).push(m[2]); });
+  items.forEach(k=>{ const m = /^([0-9a-f-]{36})\|(\d{4}-\d{2}-\d{2})$/.exec(k); if(m){ const id = m[1].replace(/-/g,''); (map[id] = map[id] || []).push(m[2]); } });
   let changed = false;
   requests.forEach(r=>{
     if(r.status!=='approved' || !/^[0-9a-f]{32}$/.test(r.id)) return;
     const nw = (map[r.id]||[]).slice().sort(), old = (r.hidden||[]).slice().sort();
     if(JSON.stringify(nw)!==JSON.stringify(old)){ r.hidden = nw; changed = true; }
   });
+  hidAt = remAt; await saveKey('hiddenAt', hidAt);
   if(changed){ await saveRequests(); try{ renderGrid(); }catch(e){} }
   return changed;
 }
-async function syncFromApp(force){
+async function syncFromApp(force, takeMon){
   if(syncBusy || !env.onlineWeeks) return false;
   if(!force && Date.now()-lastSyncAt < 15000) return false;
   syncBusy = true; let curChanged = false, n = 0;
@@ -434,20 +448,22 @@ async function syncFromApp(force){
       const hist = await loadKey(pk, []);
       const last = hist && hist.length ? hist[hist.length-1] : null;
       const appAt = Date.parse(d.at)||0;
-      if(last && (Date.parse(last.publishedAt)||0) >= appAt){ syncConflicts.delete(r.mon); continue; }   // già acquisita
+      // già acquisita: si riconosce dall'istante di pubblicazione dell'app (non si confrontano orologi diversi: quello del PC e quello del server)
+      if((hist||[]).some(h=> h && h.fromApp && h.publishedAt===d.at)){ syncConflicts.delete(r.mon); continue; }
       const wdata = await loadKey(wk, null);
       const work = wdata ? (wdata.__v===2 ? normalizeEntries(wdata.entries||{}) : normalizeEntries(wdata)) : null;
       const lastEnt = last ? normalizeEntries(last.entries||{}) : {};
-      if(work && entriesSig(work)!==entriesSig(lastEnt)){ syncConflicts.add(r.mon); continue; }   // qui ci sono modifiche non pubblicate: non le tocco
+      if(work && takeMon!==r.mon && entriesSig(work, monD)!==entriesSig(lastEnt, monD)){ syncConflicts.add(r.mon); continue; }   // qui ci sono modifiche non pubblicate: non le tocco
       syncConflicts.delete(r.mon);
       const ent = entriesFromApp(d, work || lastEnt);
       const ra = rolesFromApp(d, (wdata && wdata.roleAssignments) || (last && last.roleAssignments) || {});
-      const h2 = (hist||[]).slice(); h2.push({version: d.v || h2.length+1, publishedAt: d.at, entries: ent, roleAssignments: ra, fromApp:true});
+      const h2 = (hist||[]).slice(); h2.push({version: d.v || h2.length+1, publishedAt: d.at, entries: visibleEntries(ent, monD), roleAssignments: ra, fromApp:true});
       await saveKey(pk, h2);
       await saveKey(wk, {__v:2, entries:ent, roleAssignments:ra, roleSchedules:(wdata && wdata.roleSchedules) || {}});
       n++; if(isoDate(monD)===isoDate(currentMonday)) curChanged = true;
     }
     lastSyncAt = Date.now();
+    try{ updateStatusBar(); }catch(e){}
     if(n){
       if(curChanged){ await loadWeek(); }
       const rest = await restoreApprovedLines();
@@ -611,9 +627,10 @@ function renderCellContent0(td, staffId, day){
     const text = lineText(l);
     const pickerOpen = openGridColorPicker && openGridColorPicker.staffId===staffId && openGridColorPicker.day===day && openGridColorPicker.idx===idx;
     const override = lineColorOverride(l);
-    const hid = !!(l && l.r && reqHiddenOn(l.r, ymdLocal(addDays(currentMonday, day))));
-    return `<span class="pill${hid?' rqhid':''}" draggable="true"${(l && l.r) ? ` data-req="1" title="${hid ? 'Richiesta approvata: NON è mostrata nella settimana pubblicata' : 'Inserito dall\'approvazione di una richiesta'}"` : ''} data-text="${escapeAttr(text)}" data-idx="${idx}" style="background:${c.bg}; color:${c.fg};">
+    const rid = lineReqId(l, staffId, ymdLocal(addDays(currentMonday, day))), hid = !!(rid && reqHiddenOn(rid, ymdLocal(addDays(currentMonday, day))));
+    return `<span class="pill${hid?' rqhid':''}" draggable="true"${rid ? ` data-req="1" title="${hid ? 'Richiesta approvata: NON è mostrata nella settimana pubblicata' : 'Inserito dall\'approvazione di una richiesta'}"` : ''} data-text="${escapeAttr(text)}" data-idx="${idx}" style="background:${c.bg}; color:${c.fg};">
       ${hid ? '<span class="pill-flag" aria-label="approvata">✓</span>' : ''}<span class="pill-text">${escapeHtml(text)}</span>
+      ${rid ? `<button type="button" class="pill-shw" data-idx="${idx}" aria-pressed="${!hid}" title="${hid ? 'Non mostrata nella settimana pubblicata: clicca per mostrarla' : 'Mostrata nella settimana pubblicata: clicca per nasconderla'}">${hid ? '☐' : '☑'}</button>` : ''}
       <button type="button" class="pill-colordot" data-idx="${idx}" title="Cambia colore di questo turno">●</button>
       <button type="button" class="pill-delete" data-idx="${idx}" title="Elimina questo turno">✕</button>
       <div class="gridSwatchPanel ${pickerOpen?'open':''}" data-idx="${idx}">
@@ -625,7 +642,7 @@ function renderCellContent0(td, staffId, day){
   td.querySelectorAll('.pill').forEach(p=>{
     const idx = +p.dataset.idx;
     p.addEventListener('dragstart', e=>{
-      if(e.target.closest('.pill-colordot') || e.target.closest('.pill-delete') || e.target.closest('.gridSwatchPanel')){ e.preventDefault(); return; }
+      if(e.target.closest('.pill-colordot') || e.target.closest('.pill-delete') || e.target.closest('.pill-shw') || e.target.closest('.gridSwatchPanel')){ e.preventDefault(); return; }
       e.stopPropagation();
       e.dataTransfer.setData('text/plain', p.dataset.text);
       const line = (entries[staffId] && entries[staffId][day] && entries[staffId][day][idx]) || null;
@@ -650,6 +667,14 @@ function renderCellContent0(td, staffId, day){
       p.classList.remove('drop-before','drop-after');
       const insertBefore = dropInsertIndexForPill(p, idx, e.clientY);
       handleCellDrop(staffId, day, insertBefore, e);
+    });
+  });
+  td.querySelectorAll('.pill-shw').forEach(btn=>{
+    btn.addEventListener('click', e=>{
+      e.stopPropagation();
+      const l = (entries[staffId] && entries[staffId][day] && entries[staffId][day][+btn.dataset.idx]) || null;
+      const dsT = ymdLocal(addDays(currentMonday, day)), rid = l ? lineReqId(l, staffId, dsT) : null;
+      if(rid) toggleReqDay(rid, dsT);
     });
   });
   td.querySelectorAll('.pill-delete').forEach(btn=>{
@@ -714,7 +739,7 @@ function renderCellContent0(td, staffId, day){
 }
 document.addEventListener('click', e=>{
   if(!openGridColorPicker) return;
-  if(e.target.closest('.pill-colordot') || e.target.closest('.gridSwatchPanel')) return;
+  if(e.target.closest('.pill-colordot') || e.target.closest('.pill-shw') || e.target.closest('.gridSwatchPanel')) return;
   const prev = openGridColorPicker;
   openGridColorPicker = null;
   const td = document.querySelector(`.cell[data-staff="${prev.staffId}"][data-day="${prev.day}"]`);
@@ -1614,17 +1639,41 @@ function applySpecRoles(){
 // Richieste permessi/ferie, app del personale, esportazioni compatibili con la finestra protetta di Claude.
 let requests = [];
 /* richieste approvate: ogni giorno può essere mostrato o no nella settimana pubblicata (r.hidden = elenco dei giorni nascosti) */
+/* voci «derivate» da richieste approvate: riconosciute dall'etichetta r oppure perché coincidono con un giorno di una richiesta approvata di quella persona */
+let reqIdxCache = null;
+function reqIdx(){
+  if(reqIdxCache) return reqIdxCache;
+  const m = {};
+  requests.forEach(r=>{ if(r.status!=='approved') return; reqItems(r).forEach(it=>{ m[r.staffId+'|'+it.d+'|'+itemText(it).trim().toLowerCase()] = r.id; }); });
+  return (reqIdxCache = m);
+}
+function lineReqId(l, staffId, ds){
+  if(l && typeof l==='object' && l.r) return l.r;
+  return reqIdx()[staffId+'|'+ds+'|'+lineText(l).trim().toLowerCase()] || null;
+}
 function reqHiddenOn(id, ds){ const r = requests.find(x=>x.id===id); return !!(r && r.status==='approved' && Array.isArray(r.hidden) && r.hidden.indexOf(ds)>=0); }
 function visibleEntries(ent, monday){
   const out = {};
-  Object.keys(ent||{}).forEach(id=>{ out[id] = (ent[id]||[]).map((arr,di)=>{ const ds = ymdLocal(addDays(monday,di)); return (arr||[]).filter(l=> !(l && typeof l==='object' && l.r && reqHiddenOn(l.r, ds))); }); });
+  Object.keys(ent||{}).forEach(id=>{ out[id] = (ent[id]||[]).map((arr,di)=>{ const ds = ymdLocal(addDays(monday,di)); return (arr||[]).filter(l=>{ const rid = lineReqId(l, id, ds); return !(rid && reqHiddenOn(rid, ds)); }); }); });
   return out;
 }
+async function toggleReqDay(reqId, ds){
+  const r = requests.find(x=>x.id===reqId); if(!r || r.status!=='approved') return false;
+  const set = new Set(Array.isArray(r.hidden) ? r.hidden : []);
+  if(set.has(ds)) set.delete(ds); else set.add(ds);
+  hidBusy = true;
+  try{
+    r.hidden = [...set].sort(); await saveRequests();
+    try{ await persistHidden(); showStatusMsg(set.has(ds) ? 'Nascosta dalla settimana pubblicata (resta approvata). Ripubblica la settimana per aggiornarla.' : 'Ora è mostrata nella settimana pubblicata. Ripubblica la settimana per aggiornarla.'); }
+    catch(e){ showStatusMsg('Salvato qui, ma non sull\'app del personale: '+(e && e.message || 'errore')); }
+  } finally { hidBusy = false; }
+  try{ renderGrid(); }catch(e){}
+  return true;
+}
 async function persistHidden(){
-  const items = [];
-  requests.forEach(r=>{ if(r.status!=='approved' || !Array.isArray(r.hidden) || !/^[0-9a-f]{32}$/.test(r.id)) return;
-    const u = r.id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'); r.hidden.forEach(d=> items.push(u+'|'+d)); });
-  if(env.putHidden) await env.putHidden(items);
+  if(!env.putHidden) return;
+  const at = await env.putHidden(hidListLocal());
+  hidAt = at || new Date().toISOString(); await saveKey('hiddenAt', hidAt);
 }
 let appSettings = {pass:'', wa:'', em:'', fm:'', dirty:false, lastStaffPublish:null};
 
@@ -1659,11 +1708,11 @@ function reqRange(r){ const it = reqItems(r); return it.length ? [it[0].d, it[it
 function staffNameById(id){ const s = staff.find(x=>x.id===id); return s ? s.name : id; }
 
 async function loadExt(){
-  requests = await loadKey('requests', []);
+  requests = await loadKey('requests', []); reqIdxCache = null;
   const s = await loadKey('appSettings', null);
   if(s) appSettings = Object.assign(appSettings, s);
 }
-async function saveRequests(){ await saveKey('requests', requests); updateReqBadge(); }
+async function saveRequests(){ reqIdxCache = null; await saveKey('requests', requests); updateReqBadge(); }
 async function saveSettings(){ await saveKey('appSettings', appSettings); updateStaffAppBadge(); }
 async function markDirty(){ if(!appSettings.dirty){ appSettings.dirty = true; await saveSettings(); } }
 function updateReqBadge(){
@@ -1913,8 +1962,10 @@ function diffTag(td, staffId, day){
   td.querySelectorAll('.pill.diffNew').forEach(x=>x.classList.remove('diffNew'));
   if(viewMode!=='prog') return;
   const snap = snapForWeek(); if(!snap || !snap.entries) return;
-  const pool = ((snap.entries[staffId]||[])[day]||[]).map(l=>[textKey(l), lineText(l)]);
-  td.querySelectorAll('.pill:not(.rqhid)').forEach(p=>{
+  const dsD = ymdLocal(addDays(currentMonday, day));
+  const pool = ((snap.entries[staffId]||[])[day]||[]).filter(l=> !lineReqId(l, staffId, dsD)).map(l=>[textKey(l), lineText(l)]);
+  td.querySelectorAll('.pill').forEach(p=>{
+    if(lineReqId({t:p.dataset.text||''}, staffId, dsD) || p.dataset.req) return;   // le voci delle richieste approvate non contano come «modifiche»
     const k = (p.dataset.text||'').trim().toLowerCase(), i = pool.findIndex(x=>x[0]===k);
     if(i>=0) pool.splice(i,1); else p.classList.add('diffNew');
   });
@@ -1926,8 +1977,9 @@ function diffCounts(){
   let nNew = 0, nGone = 0;
   const ids = new Set([...Object.keys(entries||{}), ...Object.keys(snap.entries||{})]);
   ids.forEach(id=>{ for(let d=0; d<7; d++){
-    const pool = (((snap.entries||{})[id]||[])[d]||[]).map(textKey);
-    (((entries||{})[id]||[])[d]||[]).forEach(l=>{ if(l && l.r && reqHiddenOn(l.r, ymdLocal(addDays(currentMonday,d)))) return; const i = pool.indexOf(textKey(l)); if(i>=0) pool.splice(i,1); else nNew++; });
+    const dsD = ymdLocal(addDays(currentMonday,d));
+    const pool = (((snap.entries||{})[id]||[])[d]||[]).filter(l=> !lineReqId(l, id, dsD)).map(textKey);
+    (((entries||{})[id]||[])[d]||[]).forEach(l=>{ if(lineReqId(l, id, dsD)) return; const i = pool.indexOf(textKey(l)); if(i>=0) pool.splice(i,1); else nNew++; });
     nGone += pool.length;
   } });
   return {nNew, nGone};
@@ -1951,11 +2003,23 @@ function updateStatusBar(){
       ? `<span class="sb ${dc && (dc.nNew||dc.nGone) ? 'sb-warn' : 'sb-ok'}" title="Confronto con la settimana pubblicata v.${snap.version}">${dc && (dc.nNew||dc.nGone) ? `Bozza diversa dalla pubblicata: <b>${dc.nNew}</b> nuovi · <b>${dc.nGone}</b> tolti` : 'Bozza uguale alla pubblicata'}</span>`
       : `<span class="sb sb-warn"><b>Non ancora pubblicata</b></span>`;
   }
+  const confMon = [...syncConflicts].find(m=> isoDate(parseYmd(m))===isoDate(currentMonday));
+  if(viewMode!=='pub' && confMon) h += `<button type="button" class="sb sb-btn sb-hot" data-sb="takeapp" title="Qui ci sono modifiche non pubblicate e l'app ha pubblicato una versione diversa">⚠ L'app ha pubblicato questa settimana: usa la versione dell'app</button>`;
+  h += `<button type="button" class="sb sb-btn" data-sb="sync" title="Controlla subito se l'app ha pubblicato modifiche">Sincronizza con l'app</button>`;
   h += `<button type="button" class="sb sb-btn ${nReq?'sb-hot':''}" data-sb="req">Richieste in attesa: <b>${nReq}</b></button>`;
   h += `<button type="button" class="sb sb-btn ${nOr?'sb-hot':''}" data-sb="or">Suggerimenti sala (settimana): <b>${nOr}</b></button>`;
   h += `<span class="sb sb-time" title="Si aggiorna da solo ogni 20 secondi">● in diretta · aggiornato alle ${hh}</span>`;
   bar.innerHTML = h;
-  bar.querySelectorAll('[data-sb]').forEach(b=>b.onclick = ()=>{ const t = document.getElementById(b.dataset.sb==='req' ? 'btnRequests' : 'btnOr'); if(t) t.click(); });
+  bar.querySelectorAll('[data-sb]').forEach(b=>b.onclick = async ()=>{
+    const k = b.dataset.sb;
+    if(k==='sync'){ b.disabled = true; const got = await syncFromApp(true); b.disabled = false; showStatusMsg(got ? 'Acquisite le modifiche dell\'app' : (syncConflicts.size ? 'Nessuna modifica acquisita: c\'è un conflitto con la tua bozza (vedi l\'avviso arancione)' : 'Già allineato con l\'app')); updateStatusBar(); return; }
+    if(k==='takeapp'){
+      if(!await askConfirm('La versione pubblicata dall\'app sostituirà la tua bozza di questa settimana (le tue modifiche non pubblicate andranno perse). Continuare?', 'Usa quella dell\'app')) return;
+      const m = [...syncConflicts].find(x=> isoDate(parseYmd(x))===isoDate(currentMonday));
+      await syncFromApp(true, m); await loadWeek(); renderGrid(); await renderPubInfo(); updateStatusBar(); return;
+    }
+    const t = document.getElementById(k==='req' ? 'btnRequests' : 'btnOr'); if(t) t.click();
+  });
   const bp = document.getElementById('vmProg'), bq = document.getElementById('vmPub');
   if(bp) bp.classList.toggle('active', viewMode==='prog'); if(bq) bq.classList.toggle('active', viewMode==='pub');
   const pb = document.getElementById('btnPublish'); if(pb) pb.disabled = (viewMode==='pub');
@@ -2645,7 +2709,7 @@ await loadExt(); updateReqBadge(); updateStaffAppBadge();
 document.addEventListener('click', ev=>{ document.querySelectorAll('details.amenu[open]').forEach(d=>{ if(!d.contains(ev.target) || ev.target.closest('.amenu-pop button')) d.removeAttribute('open'); }); });
 await init();
 syncFromApp(true);
-setInterval(()=>{ if(!document.hidden && ![...document.querySelectorAll('.overlay')].some(o=>getComputedStyle(o).display!=='none')) syncFromApp(); }, 60000);
+setInterval(()=>{ if(!document.hidden && ![...document.querySelectorAll('.overlay')].some(o=>getComputedStyle(o).display!=='none')) syncFromApp(); }, 20000);
 const goToday = async ()=>{ currentMonday = getMonday(new Date()); await loadWeek(); renderWeekNav(); renderPubInfo(); renderGrid(); window.scrollTo(0,0); };
 document.getElementById('btnToday').addEventListener('click', goToday);
 { let hiddenAt = 0, lastDay = new Date().toDateString();

@@ -431,7 +431,8 @@ function pillHtml(l){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(l[1]||'') ? l[1] : '#e
 function staffIdByKey(){ var m={}; S.dir.forEach(function(d){ if(d.person_key) m[d.id]=d.person_key; }); return m; }
 function linesFor(w, key, dayIdx){
   var ds = fYmd(addD(pYmd(w.mon), dayIdx)), map = staffIdByKey();
-  var base = (((w.days||{})[key]||[])[dayIdx] || []).filter(function(l){ return !(l[2] && S.hid && S.hid[l[2]+'|'+ds]); });   // voce di una richiesta che il titolare non vuole mostrare
+  var hidTxt = {}; if(S.hid){ (S.approved||[]).forEach(function(a){ if(String(a.day).slice(0,10)!==ds || map[a.staff_id]!==key || !S.hid[a.proposal_id+'|'+ds]) return; var k = KINDS[a.kind]; if(k) hidTxt[(k.t+(a.hours?' '+a.hours:'')).toLowerCase()] = 1; }); }
+  var base = (((w.days||{})[key]||[])[dayIdx] || []).filter(function(l){ return !((l[2] && S.hid && S.hid[l[2]+'|'+ds]) || hidTxt[String(l[0]).trim().toLowerCase()]); });   // voce di una richiesta che il titolare non vuole mostrare
   var out = base.slice();
   S.approved.forEach(function(a){
     if(a.day!==ds || map[a.staff_id]!==key) return;
@@ -1811,7 +1812,7 @@ function bindPlan(){
 /* =====================================================================
    Solventi AG (profilo aggiuntivo): assegnazione di secondo e terzo operatore, storico e riepilogo dell'anno solare
    ===================================================================== */
-var APP_VERSION = 'v2.36', PUSH_PROMPT_VER = 'v2.35';   // il popup delle notifiche si ripropone solo cambiando PUSH_PROMPT_VER
+var APP_VERSION = 'v2.37', PUSH_PROMPT_VER = 'v2.35';   // il popup delle notifiche si ripropone solo cambiando PUSH_PROMPT_VER
 var MESI_L = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
 function solvOn(ds){ return S.solv.rows.filter(function(x){ return x.day===ds; })[0] || null; }
 function pct1(x){ return (Math.round(x*10)/10).toFixed(1).replace('.',','); }
