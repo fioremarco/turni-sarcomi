@@ -220,9 +220,9 @@ function paFor(){ return (S.me && S.me.is_pa && S.me.pa_for) || ''; }
 function paForName(){ return (S.me && S.me.pa_for_name) || nameOfStaff(paFor()); }
 function readCache(){ try{ return JSON.parse(lsGet(LS.cache)||'null'); }catch(e){ return null; } }
 function writeCache(){
-  lsSet(LS.cache, JSON.stringify({me:S.me, rules:S.rules, lib:S.lib, weeks:S.weeks, people:S.people, cats:S.cats, dir:S.dir, approved:S.approved, props:S.props, at:new Date().toISOString()}));
+  lsSet(LS.cache, JSON.stringify({me:S.me, rules:S.rules, lib:S.lib, weeks:S.weeks, people:S.people, cats:S.cats, dir:S.dir, approved:S.approved, hid:S.hid, props:S.props, at:new Date().toISOString()}));
 }
-function applyCache(c){ S.rules=c.rules||null; S.lib=c.lib||null; S.weeks=c.weeks||[]; S.people=c.people||{}; S.cats=c.cats||[]; S.dir=c.dir||[]; S.approved=c.approved||[]; S.props=c.props||[]; S.loadedAt=c.at; }
+function applyCache(c){ S.rules=c.rules||null; S.lib=c.lib||null; S.weeks=c.weeks||[]; S.people=c.people||{}; S.cats=c.cats||[]; S.dir=c.dir||[]; S.approved=c.approved||[]; S.hid=c.hid||{}; S.props=c.props||[]; S.loadedAt=c.at; }
 
 
 // Supabase restituisce al massimo 1000 righe per richiesta: i giorni accettati si leggono a pagine, altrimenti gli ultimi dell'anno (i più recenti) andrebbero persi
@@ -274,6 +274,7 @@ function refresh(rerender){
     S.or.rooms = (st.or_rooms && st.or_rooms.rooms) || null;
     S.push.key = (st.push_public_key && st.push_public_key.key) || '';
     S.rules = st.notif_rules || null;
+    S.hid = {}; ((st.hidden_items && st.hidden_items.items) || []).forEach(function(k){ S.hid[k] = 1; });   // giorni approvati che il titolare non vuole mostrare nel calendario
     S.lib = (st.turni_lib && st.turni_lib.lib) || null;
     S.offline = false; S.loadedAt = new Date().toISOString(); writeCache();
   }).catch(function(e){
@@ -429,11 +430,13 @@ var calInit = false;
 function pillHtml(l){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(l[1]||'') ? l[1] : '#eef1f6'; return '<span class="pill" style="background:'+bg+'">'+esc(l[0])+'</span>'; }
 function staffIdByKey(){ var m={}; S.dir.forEach(function(d){ if(d.person_key) m[d.id]=d.person_key; }); return m; }
 function linesFor(w, key, dayIdx){
-  var base = ((w.days||{})[key]||[])[dayIdx] || [];
-  var out = base.slice(), ds = fYmd(addD(pYmd(w.mon), dayIdx)), map = staffIdByKey();
+  var ds = fYmd(addD(pYmd(w.mon), dayIdx)), map = staffIdByKey();
+  var base = (((w.days||{})[key]||[])[dayIdx] || []).filter(function(l){ return !(l[2] && S.hid && S.hid[l[2]+'|'+ds]); });   // voce di una richiesta che il titolare non vuole mostrare
+  var out = base.slice();
   S.approved.forEach(function(a){
     if(a.day!==ds || map[a.staff_id]!==key) return;
     var k = KINDS[a.kind]; if(!k) return;
+    if(S.hid && S.hid[a.proposal_id+'|'+String(a.day).slice(0,10)]) return;   // il titolare ha scelto di non mostrarlo
     var txt = k.t + (a.hours?' '+a.hours:'');
     if(out.some(function(l){ return String(l[0]).toLowerCase()===txt.toLowerCase(); })) return;
     out.push([txt, planAutoColor(txt) || k.bg]);   // stesso colore della libreria (prima parola), altrimenti il colore del tipo
@@ -1103,10 +1106,10 @@ function bindReminder(){
 function ppKey(){ return 'turni.pp.'+(S.me?S.me.id:''); }
 function maybePushPrompt(){
   if(!S.me || !S.push.key || S.offline || S.ppDone || S.ppBusy) return;
-  if(lsGet(ppKey())===APP_VERSION){ S.ppDone = true; return; }
+  if(lsGet(ppKey())===PUSH_PROMPT_VER){ S.ppDone = true; return; }
   if(document.querySelector('.veil') || typingNow()) return;       // riprova al prossimo aggiornamento dati
   S.ppBusy = true;
-  var go = function(on){ S.ppBusy = false; S.ppDone = true; if(on){ lsSet(ppKey(), APP_VERSION); return; } if(document.querySelector('.veil')) { S.ppDone = false; return; } pushPrompt(); };
+  var go = function(on){ S.ppBusy = false; S.ppDone = true; if(on){ lsSet(ppKey(), PUSH_PROMPT_VER); return; } if(document.querySelector('.veil')) { S.ppDone = false; return; } pushPrompt(); };
   if(!pushSupported()){ go(false); return; }
   if(Notification.permission==='granted'){
     navigator.serviceWorker.ready.then(function(reg){ return reg.pushManager.getSubscription(); }).then(function(sub){ S.push.on = !!sub; go(!!sub); }, function(){ go(false); });
@@ -1119,7 +1122,7 @@ function pushPrompt(){
     : denied ? '<div class="note">Le notifiche di questa app risultano <b>bloccate</b> sul telefono: riattivale dalle impostazioni del telefono (o del browser) per questo sito, poi torna qui.</div>'
     : '<div class="note">Si attiva in pochi secondi, una volta sola per telefono. Puoi disattivarle quando vuoi da <b>Profilo → Impostazioni notifiche</b>.</div>';
   var sh = sheet('<h3>🔔 Novità: attiva le notifiche</h3><div class="note">Con le notifiche l\'app ti avvisa sul telefono anche quando è chiusa. Ti servono per:</div>'+uses+how+'<div class="note" id="ppMsg" role="status"></div>'+
-    (can && !denied ? '<button class="btn" id="ppOn">Attiva ora</button>' : '')+'<button class="btn alt" id="ppLater">'+(can && !denied ? 'Più tardi' : 'Ho capito')+'</button>', function(){ lsSet(ppKey(), APP_VERSION); });
+    (can && !denied ? '<button class="btn" id="ppOn">Attiva ora</button>' : '')+'<button class="btn alt" id="ppLater">'+(can && !denied ? 'Più tardi' : 'Ho capito')+'</button>', function(){ lsSet(ppKey(), PUSH_PROMPT_VER); });
   var msg = function(t){ var m = $('ppMsg'); if(m) m.textContent = t; };
   $('ppLater').onclick = sh.close;
   var on = $('ppOn');
@@ -1508,6 +1511,20 @@ function planHtml(){
 /* ---- Programmazione ---- */
 function plKey(l){ return String(l && l[0]||'').trim().toLowerCase(); }
 // stato di una cella: pubblicato / nuovo (in bozza) / tolto (in bozza), con richieste in sospeso e suggerimenti del Master
+/* richieste approvate di una persona in un giorno, con lo stato «mostrata nel calendario / nascosta» */
+function approvedFor(key, ds){
+  var map = staffIdByKey(), out = [];
+  (S.approved||[]).forEach(function(a){
+    if(String(a.day).slice(0,10)!==ds || map[a.staff_id]!==key) return;
+    var k = KINDS[a.kind]; if(!k) return;
+    out.push({id:a.proposal_id+'|'+ds, txt:k.t+(a.hours?' '+a.hours:''), hid:!!(S.hid && S.hid[a.proposal_id+'|'+ds]), bg:planAutoColor(k.t) || k.bg});
+  });
+  return out;
+}
+function hidSave(){
+  var items = Object.keys(S.hid||{}).filter(function(k){ return S.hid[k]; });
+  return sb.from('app_state').upsert({key:'hidden_items', value:{items:items, at:new Date().toISOString()}, updated_at:new Date().toISOString()}).then(function(r){ if(r.error) throw r.error; writeCache(); });
+}
 function planCell(w, id, di){
   var P = S.plan, base = (((planBase()||{}).days||{})[id]||[])[di]||[], cur = (((w||{}).days||{})[id]||[])[di]||[], bm = {}, cm = {};
   base.forEach(function(l){ bm[plKey(l)] = 1; }); cur.forEach(function(l){ cm[plKey(l)] = 1; });
@@ -1555,6 +1572,7 @@ function progHtml(){
       var pillsH = cell.pub.map(pillHtml).join('') +
         cell.neu.map(function(l){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(l[1]||'') ? l[1] : '#eef1f6'; return '<span class="pill new" style="background:'+bg+'" title="Nuovo: non ancora pubblicato">'+esc(l[0])+'</span>'; }).join('') +
         cell.gone.map(function(l){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(l[1]||'') ? l[1] : '#eef1f6'; return '<span class="pill gone" style="background:'+bg+'" title="Tolto: sparirà alla pubblicazione">'+esc(l[0])+'</span>'; }).join('') +
+        approvedFor(id, dsx).filter(function(x){ return x.hid; }).map(function(x){ return '<span class="pill rqhid" style="background:'+x.bg+'" title="Richiesta approvata: non è mostrata nel calendario">✓ '+esc(x.txt)+'</span>'; }).join('') +
         pend.map(function(t){ return '<span class="pill pend" title="Richiesta in attesa di decisione">'+esc(t)+'</span>'; }).join('') +
         sug.map(function(t){ return '<span class="pill sugg" title="Suggerimento del Master SalaOp: non è pubblicato né stampato">'+esc(t)+'</span>'; }).join('');
       h += '<button type="button" class="prow edit'+(ch?' chg':'')+'" data-pc="'+esc(id)+'"><div class="pname">'+esc(S.people[id].n)+(S.people[id].r?' <span class="prot">'+esc(S.people[id].r)+'</span>':'')+'</div><div class="pills">'+(pillsH || '<span class="free">—</span>')+'</div><span class="pen" aria-hidden="true">✎</span></button>';
@@ -1578,13 +1596,14 @@ function cellSheet(id, di){
         keepF = (document.activeElement && o.contains(document.activeElement)) ? document.activeElement.id : '';
     var w = planWeek(), baseLines = cur(), all = linesFor(w, id, di), lock = all.filter(function(l){ return !baseLines.some(function(b){ return String(b[0])===String(l[0]); }); });
     var used = {}; baseLines.forEach(function(l){ used[String(l[0]).toLowerCase()] = 1; });
-    var dsx = fYmd(addD(pYmd(w.mon),di)), sug = planSugg(id, dsx), pend = planPending(id, dsx);
+    var dsx = fYmd(addD(pYmd(w.mon),di)), sug = planSugg(id, dsx), pend = planPending(id, dsx), apr = approvedFor(id, dsx);
     var colors = planColors(id), L = planLibrary(id);
     function libBtns(list){ return list.filter(function(x){ return !used[x.t.toLowerCase()]; }).map(function(x){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(x.c) ? x.c : '#eef1f6'; return '<button type="button" class="pill" style="background:'+bg+'" data-lib="'+esc(x.t)+'" data-libc="'+esc(x.c)+'">+ '+esc(x.t)+'</button>'; }).join(''); }
     s.el.innerHTML = '<div class="edhead"><h3>'+esc(S.people[id].n)+' · '+esc(dayLabel(fYmd(addD(pYmd(w.mon),di))))+'</h3>'+
       '<div class="lbl">Turni di questo giorno <span class="edhint">(tocca un turno per cambiarlo)</span></div><div class="pills edpills">'+
       (baseLines.length ? baseLines.map(function(l,k){ var bg = /^#[0-9a-fA-F]{3,8}$/.test(l[1]||'') ? l[1] : (planAutoColor(l[0]) || '#eef1f6'); return '<span class="pill rm'+(edIdx===k?' sel':'')+'" style="background:'+bg+'"><button type="button" class="ptxt" data-ed="'+k+'" aria-label="Cambia '+esc(l[0])+'">'+esc(l[0])+'</button><button type="button" data-rm="'+k+'" aria-label="Togli '+esc(l[0])+'">✕</button></span>'; }).join('') : '<span class="free">Nessun turno</span>')+
       lock.map(function(l){ return '<span class="pill lock" style="background:'+(/^#[0-9a-fA-F]{3,8}$/.test(l[1]||'')?l[1]:'#eef1f6')+'" title="Da una richiesta accettata">'+esc(l[0])+' <small>richiesta</small></span>'; }).join('')+'</div></div>'+
+      (apr.length?'<div class="lbl">Richieste approvate <span class="edhint">(con la spunta sono mostrate nel calendario pubblicato)</span></div><div class="aprlist">'+apr.map(function(x){ return '<label class="apr"><input type="checkbox" data-hid="'+esc(x.id)+'"'+(x.hid?'':' checked')+'><span class="pill'+(x.hid?' rqhid':'')+'" style="background:'+x.bg+'">'+(x.hid?'✓ ':'')+esc(x.txt)+'</span></label>'; }).join('')+'</div><div class="hidmsg note" id="hidMsg" role="status"></div>':'')+
       (sug.length?'<div class="lbl">Suggerito dal Master SalaOp (solo promemoria: non va nel calendario né nella stampa)</div><div class="pills">'+sug.map(function(t){ return '<span class="pill sugg">'+esc(t)+'</span>'; }).join('')+'</div>':'')+
       (pend.length?'<div class="lbl">Richieste in attesa di decisione</div><div class="pills">'+pend.map(function(t){ return '<span class="pill pend">'+esc(t)+'</span>'; }).join('')+'</div>':'')+
       (L.lib
@@ -1595,6 +1614,12 @@ function cellSheet(id, di){
       (colors.length?'<div class="swatches" id="edCols" aria-label="Colore">'+colors.map(function(c,k){ return '<button type="button" data-col="'+c+'" style="background:'+c+'" aria-pressed="'+(P.col===c)+'" aria-label="Colore '+(k+1)+'"></button>'; }).join('')+'<button type="button" data-col="" class="none" aria-pressed="'+(!P.col)+'">automatico</button></div><div class="note">Se non scegli un colore, il turno prende quello della libreria in base alla <b>prima parola</b> (es. «Sala…», «Permesso…»).</div>':'')+
       '<div class="edfoot"><button type="button" class="btn alt" id="edClose">Fatto</button></div>';
     var q = s.el.querySelector('#libQ'); if(q) q.oninput = function(){ var v = q.value.trim().toLowerCase(); s.el.querySelectorAll('#libAll [data-lib]').forEach(function(b){ b.hidden = !!v && b.dataset.lib.toLowerCase().indexOf(v)<0; }); };
+    s.el.querySelectorAll('[data-hid]').forEach(function(cb){ cb.onchange = function(){
+      var k = cb.getAttribute('data-hid'), was = !!S.hid[k]; S.hid = S.hid || {};
+      if(cb.checked) delete S.hid[k]; else S.hid[k] = 1;
+      cb.disabled = true;
+      hidSave().then(function(){ draw(); var m = s.el.querySelector('#hidMsg'); if(m) m.textContent = cb.checked ? 'Ora è mostrata nel calendario.' : 'Nascosta dal calendario (resta approvata).'; }, function(e){ if(was) S.hid[k] = 1; else delete S.hid[k]; toast('Non salvato: '+errMsg(e)); draw(); });
+    }; });
     s.el.querySelectorAll('[data-rm]').forEach(function(b){ b.onclick = function(){ var k = +b.dataset.rm; if(edIdx===k) edIdx = -1; else if(edIdx>k) edIdx--; keep = ''; edit(function(arr){ arr.splice(k,1); }); }; });
     s.el.querySelectorAll('[data-ed]').forEach(function(b){ b.onclick = function(){ var k = +b.dataset.ed, l = cur()[k]; if(!l) return; edIdx = (edIdx===k ? -1 : k); keep = edIdx>=0 ? String(l[0]) : ''; draw(); if(edIdx>=0){ var t = $('edTxt'); if(t){ t.focus(); try{ t.setSelectionRange(t.value.length, t.value.length); }catch(e){} } } }; });
     s.el.querySelectorAll('[data-lib]').forEach(function(b){ b.onclick = function(){ edit(function(arr){ if(!arr.some(function(l){ return String(l[0]).toLowerCase()===b.dataset.lib.toLowerCase(); })) arr.push([b.dataset.lib, b.dataset.libc||null]); }); }; });
@@ -1786,7 +1811,7 @@ function bindPlan(){
 /* =====================================================================
    Solventi AG (profilo aggiuntivo): assegnazione di secondo e terzo operatore, storico e riepilogo dell'anno solare
    ===================================================================== */
-var APP_VERSION = 'v2.35';
+var APP_VERSION = 'v2.36', PUSH_PROMPT_VER = 'v2.35';   // il popup delle notifiche si ripropone solo cambiando PUSH_PROMPT_VER
 var MESI_L = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
 function solvOn(ds){ return S.solv.rows.filter(function(x){ return x.day===ds; })[0] || null; }
 function pct1(x){ return (Math.round(x*10)/10).toFixed(1).replace('.',','); }

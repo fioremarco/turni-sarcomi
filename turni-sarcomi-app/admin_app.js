@@ -405,11 +405,28 @@ function rolesFromApp(wdata, current){
   SPEC_ROLES.forEach(rl=>{ const nm = want[rl.label]; if(!nm) return; const s = staff.find(x=>x.name===nm); if(s) out[rl.id] = s.id; });
   return out;
 }
+/* i giorni nascosti possono essere cambiati anche dall'app (Programmazione): la console li legge e li fa suoi */
+let hidBusy = false;
+async function pullHidden(){
+  if(!env.getHidden || hidBusy) return false;
+  let items; try{ items = await env.getHidden(); }catch(e){ return false; }
+  const map = {};
+  (items||[]).forEach(k=>{ const m = /^([0-9a-f-]{36})\|(\d{4}-\d{2}-\d{2})$/.exec(k); if(m) (map[m[1].replace(/-/g,'')] = map[m[1].replace(/-/g,'')] || []).push(m[2]); });
+  let changed = false;
+  requests.forEach(r=>{
+    if(r.status!=='approved' || !/^[0-9a-f]{32}$/.test(r.id)) return;
+    const nw = (map[r.id]||[]).slice().sort(), old = (r.hidden||[]).slice().sort();
+    if(JSON.stringify(nw)!==JSON.stringify(old)){ r.hidden = nw; changed = true; }
+  });
+  if(changed){ await saveRequests(); try{ renderGrid(); }catch(e){} }
+  return changed;
+}
 async function syncFromApp(force){
   if(syncBusy || !env.onlineWeeks) return false;
   if(!force && Date.now()-lastSyncAt < 15000) return false;
   syncBusy = true; let curChanged = false, n = 0;
   try{
+    await pullHidden();
     const rows = await env.onlineWeeks();
     for(const r of rows){
       const d = r.data; if(!d || d.src!=='app') continue;
@@ -453,7 +470,7 @@ async function publishWeek(){
   const key = publishedKey(currentMonday);
   const history = await loadKey(key, []);
   const version = Math.max(history ? history.length : 0, history && history.length ? (history[history.length-1].version||0) : 0) + 1;
-  history.push({version, publishedAt: new Date().toISOString(), entries: JSON.parse(JSON.stringify(entries)), roleAssignments: JSON.parse(JSON.stringify(roleAssignments))});
+  history.push({version, publishedAt: new Date().toISOString(), entries: JSON.parse(JSON.stringify(visibleEntries(entries, currentMonday))), roleAssignments: JSON.parse(JSON.stringify(roleAssignments))});
   await saveKey(key, history);
   await renderPubInfo();
   await refreshCounters(); // i badge Lez/Congr e Perm/Ferie si aggiornano solo ora, con la versione appena pubblicata
@@ -594,8 +611,9 @@ function renderCellContent0(td, staffId, day){
     const text = lineText(l);
     const pickerOpen = openGridColorPicker && openGridColorPicker.staffId===staffId && openGridColorPicker.day===day && openGridColorPicker.idx===idx;
     const override = lineColorOverride(l);
-    return `<span class="pill" draggable="true"${(l && l.r) ? ' data-req="1" title="Inserito dall\'approvazione di una richiesta"' : ''} data-text="${escapeAttr(text)}" data-idx="${idx}" style="background:${c.bg}; color:${c.fg};">
-      <span class="pill-text">${escapeHtml(text)}</span>
+    const hid = !!(l && l.r && reqHiddenOn(l.r, ymdLocal(addDays(currentMonday, day))));
+    return `<span class="pill${hid?' rqhid':''}" draggable="true"${(l && l.r) ? ` data-req="1" title="${hid ? 'Richiesta approvata: NON è mostrata nella settimana pubblicata' : 'Inserito dall\'approvazione di una richiesta'}"` : ''} data-text="${escapeAttr(text)}" data-idx="${idx}" style="background:${c.bg}; color:${c.fg};">
+      ${hid ? '<span class="pill-flag" aria-label="approvata">✓</span>' : ''}<span class="pill-text">${escapeHtml(text)}</span>
       <button type="button" class="pill-colordot" data-idx="${idx}" title="Cambia colore di questo turno">●</button>
       <button type="button" class="pill-delete" data-idx="${idx}" title="Elimina questo turno">✕</button>
       <div class="gridSwatchPanel ${pickerOpen?'open':''}" data-idx="${idx}">
@@ -1595,6 +1613,19 @@ function applySpecRoles(){
 // ===================== ESTENSIONI VERSIONE ONLINE =====================
 // Richieste permessi/ferie, app del personale, esportazioni compatibili con la finestra protetta di Claude.
 let requests = [];
+/* richieste approvate: ogni giorno può essere mostrato o no nella settimana pubblicata (r.hidden = elenco dei giorni nascosti) */
+function reqHiddenOn(id, ds){ const r = requests.find(x=>x.id===id); return !!(r && r.status==='approved' && Array.isArray(r.hidden) && r.hidden.indexOf(ds)>=0); }
+function visibleEntries(ent, monday){
+  const out = {};
+  Object.keys(ent||{}).forEach(id=>{ out[id] = (ent[id]||[]).map((arr,di)=>{ const ds = ymdLocal(addDays(monday,di)); return (arr||[]).filter(l=> !(l && typeof l==='object' && l.r && reqHiddenOn(l.r, ds))); }); });
+  return out;
+}
+async function persistHidden(){
+  const items = [];
+  requests.forEach(r=>{ if(r.status!=='approved' || !Array.isArray(r.hidden) || !/^[0-9a-f]{32}$/.test(r.id)) return;
+    const u = r.id.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5'); r.hidden.forEach(d=> items.push(u+'|'+d)); });
+  if(env.putHidden) await env.putHidden(items);
+}
 let appSettings = {pass:'', wa:'', em:'', fm:'', dirty:false, lastStaffPublish:null};
 
 function ymdLocal(d){ return d.getFullYear()+'-'+String(d.getMonth()+1).padStart(2,'0')+'-'+String(d.getDate()).padStart(2,'0'); }
@@ -1883,7 +1914,7 @@ function diffTag(td, staffId, day){
   if(viewMode!=='prog') return;
   const snap = snapForWeek(); if(!snap || !snap.entries) return;
   const pool = ((snap.entries[staffId]||[])[day]||[]).map(l=>[textKey(l), lineText(l)]);
-  td.querySelectorAll('.pill').forEach(p=>{
+  td.querySelectorAll('.pill:not(.rqhid)').forEach(p=>{
     const k = (p.dataset.text||'').trim().toLowerCase(), i = pool.findIndex(x=>x[0]===k);
     if(i>=0) pool.splice(i,1); else p.classList.add('diffNew');
   });
@@ -1896,7 +1927,7 @@ function diffCounts(){
   const ids = new Set([...Object.keys(entries||{}), ...Object.keys(snap.entries||{})]);
   ids.forEach(id=>{ for(let d=0; d<7; d++){
     const pool = (((snap.entries||{})[id]||[])[d]||[]).map(textKey);
-    (((entries||{})[id]||[])[d]||[]).forEach(l=>{ const i = pool.indexOf(textKey(l)); if(i>=0) pool.splice(i,1); else nNew++; });
+    (((entries||{})[id]||[])[d]||[]).forEach(l=>{ if(l && l.r && reqHiddenOn(l.r, ymdLocal(addDays(currentMonday,d)))) return; const i = pool.indexOf(textKey(l)); if(i>=0) pool.splice(i,1); else nNew++; });
     nGone += pool.length;
   } });
   return {nNew, nGone};
@@ -2111,9 +2142,11 @@ function openRequestsModal(){
       const legacy = !Array.isArray(r.items);
       const chip = r.status==='approved' ? '<span style="color:#15803d;font-weight:700">Approvata</span>' : r.status==='denied' ? '<span style="color:#b91c1c;font-weight:700">Negata</span>' : '<span style="color:#a35a05;font-weight:700">In sospeso</span>';
       const days = ['Lun','Mar','Mer','Gio','Ven','Sab','Dom'];
-      const lines = items.map(it=> `<div>${days[dayIndexOf(parseYmd(it.d))]} ${dmyStr(it.d)} — <b>${escapeHtml(itemText(it))}</b>${KINDS[it.k] && KINDS[it.k].cnt ? ` <span class="hint">(${KINDS[it.k].cnt===1?'conta in Lez/Congr':'conta in Perm/Ferie'})</span>` : ''}</div>`).join('');
+      const appr = r.status==='approved', hid = Array.isArray(r.hidden) ? r.hidden : [];
+      const lines = items.map(it=> `<div>${appr ? `<label style="display:inline-flex;gap:6px;align-items:center;cursor:pointer"><input type="checkbox" class="shwDay" data-d="${escapeAttr(it.d)}" ${hid.indexOf(it.d)>=0?'':'checked'} title="Mostra questo giorno nella settimana pubblicata"> ` : ''}${days[dayIndexOf(parseYmd(it.d))]} ${dmyStr(it.d)} — <b>${escapeHtml(itemText(it))}</b>${appr ? '</label>' : ''}${KINDS[it.k] && KINDS[it.k].cnt ? ` <span class="hint">(${KINDS[it.k].cnt===1?'conta in Lez/Congr':'conta in Perm/Ferie'})</span>` : ''}</div>`).join('');
       return `<div class="rule-item reqcard" data-id="${escapeAttr(r.id)}" style="flex-direction:column;align-items:stretch;gap:6px">
         <div style="display:flex;justify-content:space-between;gap:8px;flex-wrap:wrap"><b>${escapeHtml(staffNameById(r.staffId))}</b>${chip}</div>
+        ${appr && items.length ? '<div class="hint">Spunta i giorni da <b>mostrare nella settimana pubblicata</b>; i giorni senza spunta restano in Programmazione, trasparenti.</div>' : ''}
         <div style="font-size:12.5px;line-height:1.55">${lines || '<span class="hint">Nessun giorno</span>'}</div>
         ${r.note?`<div class="hint">Note: ${escapeHtml(r.note)}</div>`:''}
         ${ov2.length?`<div style="color:#a35a05;font-size:12.5px">Attenzione: negli stessi giorni risultano già assenti (approvati): ${escapeHtml(ov2.join(', '))}</div>`:''}
@@ -2131,6 +2164,14 @@ function openRequestsModal(){
     }).join('');
     q('reqList').querySelectorAll('.reqcard').forEach(card=>{
       const r = requests.find(x=>x.id===card.dataset.id);
+      card.querySelectorAll('.shwDay').forEach(cb=> cb.onchange = async ()=>{
+        const off = [...card.querySelectorAll('.shwDay')].filter(x=>!x.checked).map(x=>x.dataset.d);
+        hidBusy = true; r.hidden = off; await saveRequests();
+        const msgEl = card.querySelector('.actMsg');
+        try{ await persistHidden(); if(msgEl) msgEl.textContent = 'Salvato. '+(off.length?off.length+(off.length===1?' giorno nascosto':' giorni nascosti')+' nella settimana pubblicata. ':'Tutti i giorni sono mostrati. ')+'Ripubblica la settimana per aggiornarla anche qui.'; }
+        catch(e){ if(msgEl) msgEl.textContent = 'Salvato qui, ma non sull\'app del personale: '+(e && e.message || 'errore'); }
+        hidBusy = false; renderGrid();
+      });
       card.querySelectorAll('.act').forEach(btn=> btn.onclick = async ()=>{
         const a = btn.dataset.a;
         if(a==='delete'){
@@ -2229,7 +2270,7 @@ async function buildStaffPayload(){
     const roster = rosterForWeek(mon, ent);
     const days = {};
     roster.forEach(s=>{
-      days[s.id] = (ent[s.id] || [[],[],[],[],[],[],[]]).map(arr=> arr.map(l=>{ const c = colorForCellLine(l); return [lineText(l), c.bg]; }));
+      days[s.id] = (ent[s.id] || [[],[],[],[],[],[],[]]).map(arr=> arr.map(l=>{ const c = colorForCellLine(l); const u = (l && typeof l==='object' && l.r && /^[0-9a-f]{32}$/.test(l.r)) ? l.r.replace(/^(.{8})(.{4})(.{4})(.{4})(.{12})$/, '$1-$2-$3-$4-$5') : null; return u ? [lineText(l), c.bg, u] : [lineText(l), c.bg]; }));
     });
     const ra = last.roleAssignments || {};
     const roles = SPEC_ROLES.map(rl=>({label:rl.label, name: ra[rl.id] ? staffNameById(ra[rl.id]) : ''})).filter(x=>x.name);
