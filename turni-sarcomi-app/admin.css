@@ -37,6 +37,11 @@
   .print-mode .topbar-weekinfo .range{font-weight:700; font-size:17px;}
   .print-mode .topbar-weekinfo .pubinfo{background:rgba(255,255,255,.16); color:#fff; font-size:17px; padding:4px 11px;}
   .topbar h1{margin:0; font-size:19px; font-weight:800; letter-spacing:.2px;}
+  .verchip{margin-top:3px; font-size:12px; line-height:1.3; color:rgba(255,255,255,.78); display:flex; flex-wrap:wrap; gap:4px 10px; align-items:center;}
+  .verchip b{color:#fff; font-weight:700;}
+  .verchip .vc-warn{background:#fde7c8; color:#6a3a00; border-radius:10px; padding:1px 9px; font-weight:600;}
+  .verchip button{font:inherit; font-size:12px; font-weight:700; background:#fff; color:#17402a; border:0; border-radius:10px; padding:2px 10px; cursor:pointer;}
+  .print-mode .verchip{display:none;}
   .actions{display:flex; gap:8px; flex-wrap:wrap;}
   button{
     font-family:inherit; cursor:pointer; border:none; border-radius:8px;
@@ -174,7 +179,15 @@
   .staffCatLabel{font-size:11px; font-weight:800; text-transform:uppercase; letter-spacing:.5px; color:var(--accent-dark); margin:14px 0 6px;}
   .staffCatLabel:first-child{margin-top:0;}
   .staffCatList{min-height:8px;}
-  .staffRow{cursor:default;}
+  .staffRow{cursor:default; flex-wrap:wrap;}
+  .stDates{flex:1 1 100%; display:flex; flex-wrap:wrap; align-items:center; gap:6px 12px; font-size:12px; color:var(--muted,#5b6b62); padding:2px 0 0 26px}
+  .stDates.stNew{padding-left:0; margin:6px 0 2px}
+  .stDates label{display:inline-flex; align-items:center; gap:5px}
+  .stDates input[type=date]{padding:3px 6px; border:1px solid var(--line); border-radius:7px; font:inherit; font-size:12px}
+  .stBadge{background:#e6f1ea; color:#17402a; border-radius:10px; padding:1px 9px; font-weight:600}
+  .stBadge.soon{background:#e4eefb; color:#17407a}
+  .stBadge.leaving{background:#fde7c8; color:#6a3a00}
+  .accTog{margin-left:6px}
   .staffRow.dragging{opacity:.35;}
   .removed-label{color:var(--ink-soft); opacity:.75;}
   .staffRow.removed{background:#f2f1ee; opacity:.7;}

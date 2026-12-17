@@ -555,3 +555,13 @@ input,select,textarea{font-size:17px;}
 .aprlist{display:flex;flex-direction:column;gap:6px;margin:4px 0 6px}
 .apr{display:flex;align-items:center;gap:10px;min-height:38px}
 .apr input{width:22px;height:22px;flex:none}
+
+/* v2.38 — menu in alto sul computer: con 7 voci non deve più coprire il pulsante «Console» */
+.desk .nav{align-items:center;}
+.desk .nav-pill{max-width:none; flex:0 1 auto; min-width:0; overflow:hidden;}
+.desk .nav-pill button,.desk .nav-pill.n2 button,.desk .nav-pill.n3 button,.desk .nav-pill.n5 button,.desk .nav-pill.n6 button,.desk .nav-pill.n7 button{padding:8px 16px;}
+.desk .nav .navlink{flex:0 0 auto; white-space:nowrap;}
+@media (max-width:1320px){
+  .desk .nav-pill button svg{display:none;}
+  .desk .nav-pill button,.desk .nav-pill.n7 button{padding:8px 13px; font-size:14.5px;}
+}

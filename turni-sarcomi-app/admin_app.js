@@ -193,15 +193,32 @@ function isRelatedText(oldText, newText){
 // così la rimozione non fa mai sparire dati già inseriti; sparisce solo dalle settimane vuote per lei/lui
 // da quel momento in poi. Allo stesso modo chi viene aggiunto oggi non compare retroattivamente nelle
 // settimane precedenti alla sua aggiunta, a meno che non vi abbia già dei dati.
+// Finestra di servizio di ciascuna persona: "from" = primo giorno ai turni, "to" = ultimo giorno (inclusi). Vuoti = sempre / ancora in servizio.
+// Senza "from" vale la vecchia regola (data in cui è stata aggiunta).
+function todayLocalIso(){ return ymdLocal(new Date()); }
+function staffGone(s){ return !!(s.removed || (s.to && s.to < todayLocalIso())); }      // uscita già avvenuta
+function staffInWeek(s, monday){
+  const mon = ymdLocal(monday), sun = ymdLocal(addDays(monday,6));
+  if(s.from){ if(s.from > sun) return false; }
+  else if(s.addedAt && isoDate(monday) < s.addedAt) return false;
+  if(s.to && s.to < mon) return false;
+  return true;
+}
+function windowLabel(s){
+  const f = x=> x.slice(8,10)+'/'+x.slice(5,7)+'/'+x.slice(0,4), t = todayLocalIso();
+  if(s.removed && !s.to) return 'rimosso';
+  if(s.to && s.to < t) return 'uscito il '+f(s.to);
+  if(s.from && s.from > t) return 'entra il '+f(s.from)+(s.to?' · esce il '+f(s.to):'');
+  if(s.to) return 'in servizio fino al '+f(s.to);
+  return 'in servizio';
+}
 function rosterForWeek(monday, weekEntries){
-  const mondayIso = isoDate(monday);
   return staff.filter(s=>{
     const arr = weekEntries && weekEntries[s.id];
     const hasData = !!(arr && arr.some(day=>(day||[]).length>0));
     if(hasData) return true;
-    if(s.removed) return false;
-    if(s.addedAt && mondayIso < s.addedAt) return false;
-    return true;
+    if(s.removed && !s.to) return false;
+    return staffInWeek(s, monday);
   });
 }
 
@@ -499,8 +516,8 @@ document.getElementById('btnPublish').addEventListener('click', publishWeek);
 
 function ruleActive(staffId, monday){
   const s = staff.find(x=>x.id===staffId);
-  if(!s || s.removed) return false;
-  return !(s.addedAt && isoDate(monday) < s.addedAt);
+  if(!s || (s.removed && !s.to)) return false;
+  return staffInWeek(s, monday);
 }
 function applyRulesToEntries(silent){
   let changed = false;
@@ -1016,21 +1033,69 @@ document.getElementById('btnApplyRules').addEventListener('click', ()=>{
 
 // ---------- Staff manager ----------
 document.getElementById('btnStaff').addEventListener('click', openStaffModal);
+// finestra di date: chiede una data (formato AAAA-MM-GG) o restituisce null se annullato
+function askDate(title, label, def, note){
+  return new Promise(resolve=>{
+    const ov = document.createElement('div'); ov.className = 'overlay'; ov.style.zIndex = 80;
+    ov.innerHTML = `<div class="modal" style="max-width:460px"><h3 style="margin:0 0 8px">${escapeHtml(title)}</h3>
+      <p class="hint" style="margin:0 0 10px">${escapeHtml(note||'')}</p>
+      <label class="hint" style="display:flex;flex-direction:column;gap:4px;margin-bottom:14px">${escapeHtml(label)}<input type="date" id="adDate" value="${escapeAttr(def||'')}" style="padding:7px 9px;border:1px solid var(--line);border-radius:8px;font:inherit"></label>
+      <div style="display:flex;gap:8px;justify-content:flex-end"><button class="btn-small" id="adNo">Annulla</button><button class="btn-primary" id="adYes" style="background:var(--accent);color:#fff">Conferma</button></div></div>`;
+    document.body.appendChild(ov);
+    const done = v=>{ ov.remove(); resolve(v); };
+    ov.querySelector('#adNo').onclick = ()=>done(null);
+    ov.querySelector('#adYes').onclick = ()=>{ const v = ov.querySelector('#adDate').value; if(!/^\d{4}-\d{2}-\d{2}$/.test(v)){ ov.querySelector('#adDate').focus(); return; } done(v); };
+    ov.addEventListener('click', e=>{ if(e.target===ov) done(null); });
+  });
+}
+// porta subito sul server le date di una persona (accesso compreso) e segna che c'è qualcosa da inviare al personale
+async function staffWindowSync(s, notify){
+  try{ await markDirty(); }catch(e){}
+  if(!env.setPersonWindow) return;
+  try{
+    const n = await env.setPersonWindow(s.id, s.from||null, s.to||null);
+    if(notify){
+      const gone = s.to && s.to < todayLocalIso();
+      showStatusMsg(n ? (gone ? `${s.name}: accesso chiuso, anche dai dispositivi dove era già collegato/a` : `${s.name}: date salvate (${windowLabel(s)})`)
+                      : `${s.name}: date salvate. Senza email non ha accesso; le date arrivano all'app con la prossima pubblicazione.`);
+    }
+    if(window.__adminStaffRefreshAccess) window.__adminStaffRefreshAccess();
+  }catch(e){
+    const m = String((e && e.message) || e || '');
+    showStatusMsg(/set_person_window|schema cache|does not exist|Could not find/i.test(m)
+      ? 'Date salvate nella console, ma il database non è ancora aggiornato: esegui il file 02_date_personale.sql su Supabase (SQL Editor), come da guida.'
+      : `${s.name}: date salvate nella console, ma NON sul server (${m}). Riprova.`);
+  }
+}
+// aggiunge una persona (griglia + accesso con email + date) — usata da "Gestisci personale" e da "Personale online"
+async function addStaffPerson(o){
+  const name = (o.name||'').trim(); if(!name) return null;
+  const id = name.toLowerCase().replace(/[^a-z0-9]+/g,'-')+'-'+Date.now().toString(36);
+  const s = {id, name, cat:o.cat, rot:(o.rot||'').trim(), manualCat1:0, manualCat2:0, manualTmsBacklog:0, addedAt:isoDate(currentMonday), from:o.from||'', to:o.to||''};
+  staff.push(s);
+  await saveKey('staff', staff);
+  if(window.__adminStaffMail) await window.__adminStaffMail(id, name, o.cat, o.mail||'');
+  entries[id] = [[],[],[],[],[],[],[]];
+  if(s.from || s.to) await staffWindowSync(s, false); else { try{ await markDirty(); }catch(e){} }
+  return s;
+}
 function openStaffModal(){
   const ov = document.createElement('div');
   ov.className = 'overlay';
   ov.innerHTML = `
-    <div class="modal">
+    <div class="modal" style="max-width:880px">
       <button class="modal-close" id="closeStaff">✕</button>
       <h2>Gestisci personale</h2>
       <p class="hint">Aggiungi o rimuovi persone dalle tre categorie. Trascina una riga (dall'icona ⠿) per cambiare l'ordine in cui compare in griglia. Rimuovere una persona non cancella i suoi turni: resta visibile in tutte le settimane (bozze o già pubblicate) in cui ha già dei turni, e puoi sempre ripristinarla da qui. Chi viene aggiunto ora comparirà solo dalla settimana corrente in poi, non in quelle precedenti.</p>
-      <div class="rule-form" style="grid-template-columns:1.2fr 1fr 1fr 1.3fr auto;">
+      <div class="rule-form" style="grid-template-columns:minmax(0,1.2fr) minmax(0,1fr) minmax(0,1fr) minmax(0,1.3fr) auto;">
         <input id="newStaffName" placeholder="Nome e cognome">
         <select id="newStaffCat" title="Profilo">${CATS.map(c=>`<option value="${c.id}">${c.label}</option>`).join('')}</select>
         <input id="newStaffRot" placeholder="Nota (es. PGY3, Orto)">
         <input id="newStaffMail" placeholder="Email per l'accesso (facoltativa)" autocapitalize="none" spellcheck="false">
         <button class="btn-primary" id="addStaffBtn" style="background:var(--accent); color:#fff;">Aggiungi</button>
       </div>
+      <div class="stDates stNew"><label>In servizio dal <input type="date" id="newStaffFrom"></label> <label>fino al <input type="date" id="newStaffTo"></label>
+        <span class="hint" style="margin:0">Entrambe facoltative. Prima della data di entrata la persona non compare nel calendario; dopo la data di uscita non compare più e non può più accedere (nemmeno dai dispositivi già collegati). I turni passati restano com'erano.</span></div>
       <div id="staffList"></div>
     </div>`;
   document.body.appendChild(ov);
@@ -1039,17 +1104,11 @@ function openStaffModal(){
   renderStaffList();
   document.getElementById('addStaffBtn').addEventListener('click', async ()=>{
     const nameEl = document.getElementById('newStaffName');
-    const name = nameEl.value.trim();
-    if(!name) return;
-    const cat = document.getElementById('newStaffCat').value;
-    const id = name.toLowerCase().replace(/[^a-z0-9]+/g,'-')+'-'+Date.now().toString(36);
-    const rotTxt = (document.getElementById('newStaffRot').value||'').trim();
-    const mailTxt = document.getElementById('newStaffMail').value;
-    staff.push({id, name, cat, rot:rotTxt, manualCat1:0, manualCat2:0, manualTmsBacklog:0, addedAt:isoDate(currentMonday)});
-    await saveKey('staff', staff);
-    if(window.__adminStaffMail) window.__adminStaffMail(id, name, cat, mailTxt);
-    entries[id] = [[],[],[],[],[],[],[]];
-    nameEl.value=''; document.getElementById('newStaffRot').value=''; document.getElementById('newStaffMail').value='';
+    if(!nameEl.value.trim()) return;
+    const from = document.getElementById('newStaffFrom').value || '', to = document.getElementById('newStaffTo').value || '';
+    if(from && to && to < from){ showStatusMsg('La data di uscita non può precedere quella di entrata'); return; }
+    await addStaffPerson({name:nameEl.value, cat:document.getElementById('newStaffCat').value, rot:document.getElementById('newStaffRot').value, mail:document.getElementById('newStaffMail').value, from, to});
+    nameEl.value=''; document.getElementById('newStaffRot').value=''; document.getElementById('newStaffMail').value=''; document.getElementById('newStaffFrom').value=''; document.getElementById('newStaffTo').value='';
     renderStaffList(); renderGrid();
   });
 }
@@ -1065,8 +1124,8 @@ function getDragAfterElement(container, y){
 function renderStaffList(){
   const el = document.getElementById('staffList');
   el.innerHTML = CATS.map(cat=>{
-    const members = staff.filter(s=>s.cat===cat.id && !s.removed);
-    const removedMembers = staff.filter(s=>s.cat===cat.id && s.removed);
+    const members = staff.filter(s=>s.cat===cat.id && !staffGone(s));
+    const removedMembers = staff.filter(s=>s.cat===cat.id && staffGone(s));
     return `<div class="staffCatLabel">${cat.label}</div>
       <div class="staffCatList rule-list" data-cat="${cat.id}">
         ${members.map(s=>`
@@ -1076,6 +1135,9 @@ function renderStaffList(){
             <select class="editCat" data-id="${s.id}">${CATS.map(c=>`<option value="${c.id}" ${c.id===s.cat?'selected':''}>${c.label}</option>`).join('')}</select>
             <input class="editRot" data-id="${s.id}" placeholder="Nota (facoltativa)" value="${escapeAttr(s.rot||'')}">
             <button class="btn-danger btn-small" data-rm="${s.id}">Rimuovi</button>
+            <div class="stDates"><label>In servizio dal <input type="date" class="editFrom" data-id="${s.id}" value="${escapeAttr(s.from||'')}"></label>
+              <label>fino al <input type="date" class="editTo" data-id="${s.id}" value="${escapeAttr(s.to||'')}"></label>
+              <span class="stBadge ${s.from && s.from>todayLocalIso() ? 'soon' : (s.to ? 'leaving' : '')}">${escapeHtml(windowLabel(s))}</span></div>
           </div>`).join('') || '<p class="hint" style="margin:2px 0 10px;">Nessuno in questa categoria.</p>'}
       </div>
       ${removedMembers.length? `<div class="staffCatLabel removed-label">${cat.label} — rimossi</div>
@@ -1083,7 +1145,7 @@ function renderStaffList(){
         ${removedMembers.map(s=>`
           <div class="rule-item staffRow removed" data-id="${s.id}">
             <b style="flex:1;">${escapeHtml(s.name)}</b>
-            <span class="hint" style="margin:0;">resta visibile nelle settimane dove ha già dei turni</span>
+            <span class="hint" style="margin:0;">${escapeHtml(windowLabel(s))} · resta visibile nelle settimane dove ha già dei turni</span>
             <button class="btn-small" data-restore="${s.id}">Ripristina</button>
           </div>`).join('')}
       </div>` : ''}`;
@@ -1092,9 +1154,13 @@ function renderStaffList(){
     btn.addEventListener('click', async ()=>{
       const s = staff.find(x=>x.id===btn.dataset.rm);
       if(!s) return;
-      s.removed = true;
+      const last = await askDate(`Rimuovi ${s.name}`, 'Ultimo giorno in servizio', todayLocalIso(),
+        `Fino a quel giorno compreso ${s.name} resta nei turni e nell'app; dal giorno dopo sparisce dal calendario e non può più accedere, nemmeno dai dispositivi dove è già collegato/a. Con una data già passata l'uscita è immediata. I turni già inseriti restano visibili nelle settimane in cui ci sono.`);
+      if(!last) return;
+      s.to = last; s.removed = last < todayLocalIso();
       await saveKey('staff', staff);
-      if(window.__adminStaffActive) window.__adminStaffActive(s.id, false);
+      await staffWindowSync(s, true);
+      if(s.removed && window.__adminStaffActive) window.__adminStaffActive(s.id, false);      // uscita immediata: chiude subito anche i dispositivi già collegati
       absenceCounters = await computeAbsenceCounters();
       renderStaffList(); renderGrid();
     });
@@ -1103,9 +1169,28 @@ function renderStaffList(){
     btn.addEventListener('click', async ()=>{
       const s = staff.find(x=>x.id===btn.dataset.restore);
       if(!s) return;
-      s.removed = false;
+      s.removed = false; s.to = '';
       await saveKey('staff', staff);
+      await staffWindowSync(s, true);
       if(window.__adminStaffActive) window.__adminStaffActive(s.id, true);
+      absenceCounters = await computeAbsenceCounters();
+      renderStaffList(); renderGrid();
+    });
+  });
+  el.querySelectorAll('.editFrom, .editTo').forEach(inp=>{
+    inp.addEventListener('change', async ()=>{
+      const s = staff.find(x=>x.id===inp.dataset.id);
+      if(!s) return;
+      const isFrom = inp.classList.contains('editFrom');
+      const nf = isFrom ? inp.value : (s.from||''), nt = isFrom ? (s.to||'') : inp.value;
+      if(nf && nt && nt < nf){ showStatusMsg('La data di uscita non può precedere quella di entrata'); renderStaffList(); return; }
+      const wasGone = !!s.removed; s.from = nf; s.to = nt;
+      const goneNow = !!(nt && nt < todayLocalIso());
+      if(goneNow) s.removed = true; else if(!isFrom && s.removed) s.removed = false;      // una nuova data di uscita futura (o vuota) la/lo rimette in servizio
+      await saveKey('staff', staff);
+      await staffWindowSync(s, true);
+      if(s.removed && !wasGone && window.__adminStaffActive) window.__adminStaffActive(s.id, false);
+      if(!s.removed && wasGone && window.__adminStaffActive) window.__adminStaffActive(s.id, true);
       absenceCounters = await computeAbsenceCounters();
       renderStaffList(); renderGrid();
     });
@@ -1175,7 +1260,7 @@ function openRulesModal(){
       <h2>Regole ricorrenti</h2>
       <p class="hint">Definisci turni fissi (es. "Radaelli · Giovedì · Tumor Board") scegliendo dalla libreria turni. Le regole non vengono inserite da sole: premi "Applica regole a questa settimana" nella barra in alto e valgono solo per la settimana che stai guardando (le altre non cambiano). Non sovrascrivono mai un turno già inserito.</p>
       <div class="rule-form">
-        <select id="ruleStaff">${staff.filter(s=>!s.removed).map(s=>`<option value="${s.id}">${s.name}</option>`).join('')}</select>
+        <select id="ruleStaff">${staff.filter(s=>!staffGone(s)).map(s=>`<option value="${s.id}">${s.name}</option>`).join('')}</select>
         <select id="ruleDay">${DAYS.map((d,i)=>`<option value="${i}">${d}</option>`).join('')}</select>
         <select id="ruleText">${turnoLibrary.slice().sort((a,b)=>a.text.localeCompare(b.text,'it')).map(l=>`<option value="${escapeAttr(l.text)}">${escapeHtml(l.text)}</option>`).join('')}</select>
         <button class="btn-primary" id="addRuleBtn" style="background:var(--accent); color:#fff;">Aggiungi</button>
@@ -1409,7 +1494,7 @@ function openTmsModal(){
 function renderTmsManual(){
   const el = document.getElementById('tmsManualBody');
   if(!el) return;
-  const chir = staff.filter(s=>s.cat==='chirurghi' && !s.removed);
+  const chir = staff.filter(s=>s.cat==='chirurghi' && !staffGone(s));
   el.innerHTML = chir.map(s=>{
     const info = tmsInfoFor(s.id);
     return `<div class="rule-item">
@@ -1530,7 +1615,7 @@ async function openSpecRolesModal(){
   }
   refreshApplyLabel();
 
-  const specList = staff.filter(s=>s.cat==='specializzandi' && !s.removed);
+  const specList = staff.filter(s=>s.cat==='specializzandi' && !staffGone(s));
   const libOptions = turnoLibrary
     .filter(l=> !l.categories || l.categories.includes('specializzandi'))
     .slice().sort((a,b)=>a.text.localeCompare(b.text,'it'))
@@ -2064,7 +2149,7 @@ function openOrModal(){
     ov.querySelector('#orTabs').innerHTML = `<button class="btn-small ${mode==='week'?'on':''}" data-m="week">Settimana in griglia (${orWeekRows().length})</button> <button class="btn-small ${mode==='all'?'on':''}" data-m="all">Da oggi in poi (${orRows.filter(r=>r.day>=today).length})</button>`;
     ov.querySelectorAll('#orTabs [data-m]').forEach(b=> b.onclick = ()=>{ mode = b.dataset.m; draw(); });
     if(!rows.length){ ov.querySelector('#orList').innerHTML = '<p class="hint">Nessun suggerimento del Master SalaOp per questo periodo.</p>'; return; }
-    const inGrid = new Set(staff.filter(s=>!s.removed).map(s=>s.id));
+    const inGrid = new Set(staff.filter(s=>!staffGone(s)).map(s=>s.id));
     let h = '<table class="orTable"><thead><tr><th>Giorno</th><th>Sala</th><th>Persona</th><th>Ruolo</th><th>Nota</th><th>Suggerito da</th></tr></thead><tbody>', last = '';
     rows.forEach(r=>{
       const d = new Date(r.day+'T12:00:00'), dl = DN[d.getDay()]+' '+String(d.getDate()).padStart(2,'0')+'/'+String(d.getMonth()+1).padStart(2,'0');
@@ -2323,7 +2408,7 @@ async function buildStaffPayload(){
   let keys = [];
   try{ const r = await window.storage.list('published:', false); keys = (r && r.keys) || []; }catch(e){}
   const people = {};
-  staff.forEach(s=>{ people[s.id] = {n:s.name, c:s.cat, r:String(s.rot||'').slice(0,40)}; });
+  staff.forEach(s=>{ people[s.id] = {n:s.name, c:s.cat, r:String(s.rot||'').slice(0,40), f:s.from||'', t:s.to||''}; });
   const weeks = [];
   for(const raw of keys){
     const k = typeof raw==='string' ? raw : (raw && raw.key); if(!k) continue;
@@ -2344,7 +2429,7 @@ async function buildStaffPayload(){
   const rs = {};
   requests.forEach(r=>{ rs[r.id] = [r.status==='approved'?'a':r.status==='denied'?'d':'p', r.adminNote||'']; });
   const used = new Set(); weeks.forEach(w=> w.order.forEach(id=>used.add(id)));
-  const peopleOut = {}; staff.forEach(s=>{ if(used.has(s.id) || !s.removed) peopleOut[s.id] = people[s.id]; });
+  const peopleOut = {}; staff.forEach(s=>{ if(used.has(s.id) || !s.removed || s.to) peopleOut[s.id] = people[s.id]; });
   return {gen:new Date().toISOString(), cats:CATS, lib:(turnoLibrary||[]).filter(l=>l && l.text).map(l=>({t:String(l.text).slice(0,60), c:l.bg||'', k:l.categories||[]})), people:peopleOut, weeks, rs, wa:(appSettings.wa||'').replace(/\D/g,''), em:appSettings.em||'', fm:/^https:\/\/forms\.(office|cloud\.microsoft)\.[a-z.]+\//i.test(appSettings.fm||'') ? appSettings.fm : ''};
 }
 
@@ -2487,8 +2572,10 @@ function openStaffAppModal(){
       <span class="hint" style="margin:0">Ognuno entra nell'app con la propria email (anche più di una, separate da virgola). Chi non ha email non può accedere.</span>
       <div id="saAcc"><p class="hint">Caricamento…</p></div>
       <div style="display:flex;gap:10px;flex-wrap:wrap;align-items:center"><button class="btn-primary" id="saAccSave" style="background:var(--accent);color:#fff">Salva accessi</button><span class="hint" id="saAccMsg" style="margin:0"></span></div>
-      <div style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px"><b style="font-size:13px">Aggiungi personale di supporto</b> <span class="hint">(data manager, RN, segreteria: vede i turni e può inviare richieste di permesso)</span>
-        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input id="sgName" placeholder="Nome" style="flex:1;min-width:140px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"><input id="sgMail" placeholder="email" style="flex:2;min-width:200px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"><button class="btn-small" id="sgAdd">Aggiungi</button></div></div>
+      <div style="border-top:1px solid var(--line);padding-top:8px;margin-top:4px"><b style="font-size:13px">Aggiungi una persona</b> <span class="hint">(chirurgo, specializzando o personale di supporto: compare nel calendario e può accedere all'app)</span>
+        <div style="display:flex;gap:8px;flex-wrap:wrap;margin-top:6px"><input id="sgName" placeholder="Nome e cognome" style="flex:1;min-width:140px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"><select id="sgCat" style="padding:6px 8px;border:1px solid var(--line);border-radius:8px">${CATS.map(c=>`<option value="${c.id}">${c.label}</option>`).join('')}</select><input id="sgMail" placeholder="email per l'accesso" style="flex:2;min-width:200px;padding:6px 8px;border:1px solid var(--line);border-radius:8px"></div>
+        <div class="stDates stNew" style="margin-top:6px"><label>In servizio dal <input type="date" id="sgFrom"></label> <label>fino al <input type="date" id="sgTo"></label> <button class="btn-small" id="sgAdd">Aggiungi</button>
+          <span class="hint" style="margin:0">Le date sono facoltative: puoi cambiarle in qualsiasi momento (anche da «Gestisci personale»). Dopo la data di uscita l'accesso si chiude da solo.</span></div></div>
     </div>
 
     <div class="rule-item" style="flex-direction:column;align-items:stretch;gap:6px;margin-top:10px;background:#eef2f8">
@@ -2544,6 +2631,21 @@ function openStaffAppModal(){
     try{ access = await env.listAccess(); }catch(e){ q('saAcc').innerHTML = '<p class="hint">Non riesco a leggere gli accessi: ' + escapeHtml(e && e.message || 'errore') + '</p>'; return; }
     renderAccess();
   }
+  function accState(s, a){
+    const n = a ? (a.emails||[]).length : 0;
+    if(!a || !n) return {cls:'acc-no', txt:'senza email'};
+    if(a.active===false) return {cls:'acc-no', txt:'accesso sospeso'};
+    if(s && s.to && s.to < todayLocalIso()) return {cls:'acc-no', txt:'accesso scaduto'};
+    return {cls:'acc-ok', txt:'può accedere'};
+  }
+  function accToggle(s, a){
+    if(!a || !(a.emails||[]).length) return '';
+    if(a.active===false) return ` <button type="button" class="btn-small accTog" data-aid="${escapeAttr(a.id)}" data-on="1">Riattiva accesso</button>`;
+    if(s && s.to && s.to < todayLocalIso()) return '';
+    if(env.isMe && env.isMe(a.id)) return '';                      // non ci si sospende da soli
+    return ` <button type="button" class="btn-small accTog" data-aid="${escapeAttr(a.id)}" data-on="0" title="Il blocco è immediato, anche sui dispositivi dove è già collegato/a">Sospendi accesso</button>`;
+  }
+  window.__adminStaffRefreshAccess = ()=>{ if(document.body.contains(ov)) loadAccess(); };
   function accessFor(s){
     return access.find(a=>a.person_key===s.id) || access.find(a=>!a.person_key && (a.name||'').trim().toLowerCase()===s.name.trim().toLowerCase());
   }
@@ -2563,7 +2665,8 @@ function openStaffAppModal(){
       rows.forEach(s=>{
         const a = accessFor(s); if(a) linked.add(a.id);
         const em = a ? (a.emails||[]).join(', ') : '';
-        h += `<div class="acc-row" data-pk="${escapeAttr(s.id)}"><b>${escapeHtml(s.name)}</b><input class="accMail" value="${escapeAttr(em)}" placeholder="email (più di una: separate da virgola)"><span class="${em?'acc-ok':'acc-no'}">${em?'può accedere':'senza email'}</span>${roleBoxes(a)}</div>`;
+        const st = accState(s, a);
+        h += `<div class="acc-row" data-pk="${escapeAttr(s.id)}"><div><b>${escapeHtml(s.name)}</b><div class="hint" style="margin:0">${escapeHtml(windowLabel(s))}</div></div><input class="accMail" value="${escapeAttr(em)}" placeholder="email (più di una: separate da virgola)"><span class="${st.cls}">${st.txt}${accToggle(s, a)}</span>${roleBoxes(a)}</div>`;
       });
     });
     const others = access.filter(a=>!linked.has(a.id));
@@ -2584,6 +2687,14 @@ function openStaffAppModal(){
     const ad = row.querySelector('.accAdm'), or = row.querySelector('.accOr'), sv = row.querySelector('.accSv'), pa = row.querySelector('.accPa'), pf = row.querySelector('.accPaFor');
     return a ? {is_admin: ad ? ad.checked : undefined, is_salaop: or ? or.checked : undefined, is_solvag: sv ? sv.checked : undefined, is_pa: pa ? pa.checked : undefined, pa_for: pf && pf.value ? pf.value : null} : {};
   }
+  q('saAcc').addEventListener('click', async e=>{
+    const b = e.target.closest && e.target.closest('.accTog'); if(!b) return;
+    const on = b.dataset.on==='1', a = access.find(x=>x.id===b.dataset.aid); if(!a) return;
+    if(!on && !await askConfirm(`Sospendere l'accesso di ${a.name}? Non potrà più entrare nell'app, nemmeno dai dispositivi dove è già collegato/a. Resta nel calendario e potrai riattivarlo in qualsiasi momento.`, 'Sospendi')) return;
+    b.disabled = true;
+    try{ await env.setAccessActiveRow(a.id, on); q('saAccMsg').textContent = on ? `Accesso riattivato per ${a.name} ✓` : `Accesso sospeso per ${a.name} ✓`; await loadAccess(); }
+    catch(err){ q('saAccMsg').textContent = 'Non riuscito: ' + (err && err.message || 'errore'); b.disabled = false; }
+  });
   q('saAcc').addEventListener('change', e=>{ if(e.target.classList.contains('accPa')){ const w = e.target.closest('.accRoles').querySelector('.accPaWrap'); if(w) w.style.display = e.target.checked ? '' : 'none'; } });
   q('saAccSave').onclick = async ()=>{
     q('saAccMsg').textContent = 'Salvataggio…'; q('saAccSave').disabled = true;
@@ -2609,10 +2720,18 @@ function openStaffAppModal(){
     q('saAccSave').disabled = false;
   };
   q('sgAdd').onclick = async ()=>{
-    const name = q('sgName').value.trim(), em = emailsOf(q('sgMail').value);
-    if(!name || !em.length){ q('saAccMsg').textContent = 'Inserisci nome ed email.'; return; }
-    try{ await env.saveAccess([{person_key:null, name, category:'datamanager', emails:em}]); q('sgName').value = ''; q('sgMail').value = ''; await loadAccess(); q('saAccMsg').textContent = 'Aggiunta ✓'; }
-    catch(e){ q('saAccMsg').textContent = 'Non riuscito: ' + (e && e.message || 'errore'); }
+    const name = q('sgName').value.trim(), em = emailsOf(q('sgMail').value), from = q('sgFrom').value || '', to = q('sgTo').value || '';
+    if(!name){ q('saAccMsg').textContent = 'Scrivi nome e cognome.'; return; }
+    if(!em.length && !await askConfirm(`${name} non ha un'email: comparirà nel calendario ma non potrà accedere all'app finché non la aggiungi. Continuare?`, 'Aggiungi')) return;
+    if(from && to && to < from){ q('saAccMsg').textContent = 'La data di uscita non può precedere quella di entrata.'; return; }
+    q('sgAdd').disabled = true;
+    try{
+      await addStaffPerson({name, cat:q('sgCat').value, mail:q('sgMail').value, from, to});
+      q('sgName').value = ''; q('sgMail').value = ''; q('sgFrom').value = ''; q('sgTo').value = '';
+      await loadAccess(); renderGrid();
+      q('saAccMsg').textContent = `${name} aggiunto/a ✓` + (from ? ` (dal ${from.slice(8,10)}/${from.slice(5,7)}/${from.slice(0,4)})` : '') + ' — ricordati di pubblicare la settimana per mostrarla nell\'app.';
+    }catch(e){ q('saAccMsg').textContent = 'Non riuscito: ' + (e && e.message || 'errore'); }
+    q('sgAdd').disabled = false;
   };
   loadAccess();
 
@@ -2709,6 +2828,41 @@ await loadExt(); updateReqBadge(); updateStaffAppBadge();
 document.addEventListener('click', ev=>{ document.querySelectorAll('details.amenu[open]').forEach(d=>{ if(!d.contains(ev.target) || ev.target.closest('.amenu-pop button')) d.removeAttribute('open'); }); });
 await init();
 syncFromApp(true);
+
+/* versione: console (sempre dalla rete) e app installata su questo computer (copia nella memoria del browser) */
+async function installedAppVersion(){
+  try{
+    if(!window.caches) return null;
+    const dir = location.pathname.replace(/[^\/]*$/,'');
+    const ks = await caches.keys();
+    for(const k of ks){
+      if(!/^turni-/.test(k)) continue;
+      const c = await caches.open(k);
+      const rq = (await c.keys()).find(x=>{ try{ const u = new URL(x.url); return u.pathname===dir+'app.js'; }catch(e){ return false; } });
+      if(rq){ const t = await (await c.match(rq)).text(); const m = /APP_VERSION\s*=\s*'([^']+)'/.exec(t); return m ? m[1] : ''; }
+    }
+    return '';
+  }catch(e){ return null; }
+}
+async function resetLocalAppCopy(){
+  try{ const rg = await navigator.serviceWorker.getRegistrations(); for(const r of rg){ await r.unregister(); } }catch(e){}
+  try{ const ks = await caches.keys(); for(const k of ks){ if(/^turni-/.test(k)) await caches.delete(k); } }catch(e){}
+}
+async function refreshVerChip(){
+  const el = document.getElementById('verChip'); if(!el) return;
+  const online = await env.latestAppVersion();
+  const inst = await installedAppVersion();
+  let h = `<span>Versione online (console): <b>${online||'—'}</b></span>`;
+  if(inst===null) h += `<span>App su questo computer: non rilevabile da qui</span>`;
+  else if(inst==='') h += `<span>App su questo computer: <b>non ancora aperta qui</b></span>`;
+  else if(online && inst!==online) h += `<span class="vc-warn">App su questo computer: ${inst} (da aggiornare)</span><button type="button" id="verFix" title="Cancella la copia vecchia dell'app su questo computer: alla prossima apertura scarica l'ultima versione. Non ti fa uscire dall'account.">Aggiorna l'app su questo PC</button>`;
+  else h += `<span>App su questo computer: <b>${inst}</b> ✓</span>`;
+  el.innerHTML = h;
+  const b = document.getElementById('verFix');
+  if(b) b.onclick = async ()=>{ b.disabled = true; b.textContent = 'Aggiorno…'; await resetLocalAppCopy(); el.innerHTML = `<span class="vc-warn">Fatto: chiudi tutte le finestre dell'app e riaprila. Si scaricherà la ${online||'nuova versione'}.</span>`; };
+}
+refreshVerChip();
+setInterval(()=>{ if(!document.hidden) refreshVerChip(); }, 120000);
 setInterval(()=>{ if(!document.hidden && ![...document.querySelectorAll('.overlay')].some(o=>getComputedStyle(o).display!=='none')) syncFromApp(); }, 20000);
 const goToday = async ()=>{ currentMonday = getMonday(new Date()); await loadWeek(); renderWeekNav(); renderPubInfo(); renderGrid(); window.scrollTo(0,0); };
 document.getElementById('btnToday').addEventListener('click', goToday);

@@ -177,8 +177,20 @@ function makeRequestSources(storage, warn){
 
 /* ---------------- accessi / notifiche / pubblicazione ---------------- */
 async function listAccess(){
-  var r = await sb.from('staff').select('id,name,emails,category,person_key,is_admin,is_salaop,is_solvag,is_pa,pa_for,active').order('category').order('name');
+  var cols = 'id,name,emails,category,person_key,is_admin,is_salaop,is_solvag,is_pa,pa_for,active';
+  var r = await sb.from('staff').select(cols+',valid_from,valid_to').order('category').order('name');
+  if(r.error) r = await sb.from('staff').select(cols).order('category').order('name');     // database non ancora aggiornato con le date
   if(r.error) throw r.error; return r.data || [];
+}
+/* date di entrata/uscita: valgono subito sul server (accesso compreso) */
+async function setPersonWindow(personKey, from, to){
+  var r = await sb.rpc('set_person_window', {p_key: personKey, p_from: from || null, p_to: to || null});
+  if(r.error) throw r.error; return r.data || 0;
+}
+async function setAccessActiveRow(id, active){
+  if(!active && id === myStaffId) throw new Error('non puoi sospendere il tuo stesso accesso');
+  var r = await sb.from('staff').update({active: !!active}).eq('id', id);
+  if(r.error) throw r.error; return 1;
 }
 async function saveAccess(rows){
   var errs = [];
@@ -465,7 +477,7 @@ async function startAdmin(me){
     me: me,
     saveFile: saveFile,
     publishStaff: publishStaff, putLibrary: putLibrary, putHidden: putHidden, getHidden: getHidden, onlineWeeks: onlineWeeks,
-    listAccess: listAccess, saveAccess: saveAccess, listOrAssignments: listOrAssignments, setAccessActive: setAccessActive,
+    listAccess: listAccess, saveAccess: saveAccess, setPersonWindow: setPersonWindow, isMe: function(id){ return !!myStaffId && id === myStaffId; }, setAccessActiveRow: setAccessActiveRow, listOrAssignments: listOrAssignments, setAccessActive: setAccessActive,
     
     getNotifRules: getNotifRules, setNotifRules: setNotifRules,
     staffAppStatus: staffAppStatus, pushSend: pushSend, latestAppVersion: latestAppVersion

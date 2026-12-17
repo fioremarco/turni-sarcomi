@@ -444,10 +444,19 @@ function linesFor(w, key, dayIdx){
   });
   return out;
 }
+// date di entrata ("f") e uscita ("t") di una persona: nella settimana w compare solo se è in servizio (o se ha già dei turni quella settimana)
+function inService(id, w){
+  var p = S.people[id]; if(!p) return false;
+  var d = w.days && w.days[id]; if(d && d.some(function(x){ return x && x.length; })) return true;
+  var sun = fYmd(addD(pYmd(w.mon), 6));
+  if(p.f && p.f > sun) return false;
+  if(p.t && p.t < w.mon) return false;
+  return true;
+}
 function catsOf(w){
   var out = [];
   (S.cats||[]).forEach(function(c){
-    var ids = (w.order||[]).filter(function(id){ return S.people[id] && S.people[id].c===c.id; });
+    var ids = (w.order||[]).filter(function(id){ return S.people[id] && S.people[id].c===c.id && inService(id, w); });
     if(ids.length) out.push({label:(c.id==='datamanager' ? 'Personale di supporto' : c.label), ids:ids});
   });
   return out;
@@ -1315,6 +1324,13 @@ function orInit(){
 function orDayStr(){ return fYmd(addD(pYmd(S.or.mon), S.or.day)); }
 function nameOfStaff(id){ var d = S.dir.filter(function(x){ return x.id===id; })[0]; return d ? d.name : '—'; }
 function catOfStaff(id){ var d = S.dir.filter(function(x){ return x.id===id; })[0]; return d ? d.category : ''; }
+// altre sale in cui la persona è già indicata lo stesso giorno (compresa la sala Solventi AG); "except" = la sala che si sta guardando
+function alsoIn(id, ds, except){
+  var out = [];
+  S.or.rows.forEach(function(x){ if(x.day===ds && x.staff_id===id && x.room!==except && out.indexOf(x.room)<0) out.push(x.room); });
+  var sv = solvOn(ds); if(sv && except!==SOLV_ROOM && (sv.secondo===id || sv.terzo===id)) out.push(SOLV_ROOM);
+  return out;
+}
 function orSurgeons(){ return S.dir.filter(function(p){ return p.category==='chirurghi'; }).sort(function(a,b){ return a.name.localeCompare(b.name,'it'); }); }
 // porta la selezione (primo/secondo) in linea con quanto già indicato per quel giorno e quella sala
 function orSync(){
@@ -1343,18 +1359,18 @@ function orHtml(){
   var people = orSurgeons();
   if(!people.length) return h+'<div class="card"><div class="empty">Nessun chirurgo in elenco.</div></div>';
   if(O.room===SOLV_ROOM) return h + solvRoomHtml(ds, people);
-  function elsewhere(id){ var a = O.rows.filter(function(x){ return x.day===ds && x.staff_id===id && x.room!==O.room; })[0]; return a ? a.room : ''; }
+  function elsewhere(id){ return alsoIn(id, ds, O.room).join(', '); }
   function col(title, attr, cur){
     return '<div class="ocol"><div class="ocolh">'+title+'</div>'+people.map(function(p){
       var el = elsewhere(p.id);
-      return '<button type="button" class="pk" data-'+attr+'="'+esc(p.id)+'" aria-pressed="'+(cur===p.id)+'">'+esc(p.name)+(el?'<small>ora in '+esc(el)+'</small>':'')+'</button>';
+      return '<button type="button" class="pk" data-'+attr+'="'+esc(p.id)+'" aria-pressed="'+(cur===p.id)+'">'+esc(p.name)+(el?'<small>anche in '+esc(el)+'</small>':'')+'</button>';
     }).join('')+'</div>';
   }
   h += '<div class="ocols">'+col('Primo operatore','op1',O.p1)+col('Secondo operatore','op2',O.p2)+'</div>';
   var had = O.rows.some(function(x){ return x.day===ds && x.room===O.room; });
   var empty = !O.p1 && !O.p2;
   h += '<div class="err" id="oErr">'+esc(O.err)+'</div><button class="btn" id="oSend"'+(O.busy||(empty&&!had)?' disabled':'')+'>'+(O.busy?'Invio in corso…':(empty&&had?'Svuota la sala':'Invia'))+'</button>'+(had?'<button type="button" class="btn alt" id="oDel">Cancella la sala di questo giorno</button>':'')+
-    '<div class="note">Puoi scegliere anche solo uno dei due. Tocca di nuovo un nome per toglierlo. Chi era già in un\'altra sala nello stesso giorno viene spostato in questa.</div>';
+    '<div class="note">Puoi scegliere anche solo uno dei due. Tocca di nuovo un nome per toglierlo. La stessa persona può essere indicata in più sale nello stesso giorno (anche nella sala Solventi AG): le altre sale non vengono toccate.</div>';
   // riepilogo del giorno
   var sum = orRoomList().map(function(r){
     if(r===SOLV_ROOM){ var sv = solvOn(ds); if(!sv) return ''; return '<div class="orrow"><span class="pname">'+esc(r)+'</span><span class="note">'+(sv.secondo?'2° '+esc(nameOfStaff(sv.secondo)):'')+(sv.secondo&&sv.terzo?' · ':'')+(sv.terzo?'3° '+esc(nameOfStaff(sv.terzo)):'')+(sv.kind?' · '+esc(sv.kind):'')+'</span></div>'; }
@@ -1421,7 +1437,8 @@ function planList(){
   function tmplFor(mon){
     var t = null; pub.forEach(function(w){ if(w.mon<mon) t = w; }); if(!t) t = pub[0] || null;
     var order = t ? (t.order||[]).slice() : Object.keys(S.people||{});
-    return {order:order.filter(function(id){ return S.people[id]; }), roles: t && t.roles ? JSON.parse(JSON.stringify(t.roles)) : undefined};
+    Object.keys(S.people||{}).forEach(function(id){ if(order.indexOf(id)<0 && S.people[id].f) order.push(id); });   // chi entra dopo l'ultima settimana pubblicata
+    return {order:order.filter(function(id){ return S.people[id] && inService(id, {mon:mon, days:{}}); }), roles: t && t.roles ? JSON.parse(JSON.stringify(t.roles)) : undefined};
   }
   for(var m = first; m <= end; m = fYmd(addD(pYmd(m), 7))){
     if(by[m]) list.push(by[m]);
@@ -1812,7 +1829,7 @@ function bindPlan(){
 /* =====================================================================
    Solventi AG (profilo aggiuntivo): assegnazione di secondo e terzo operatore, storico e riepilogo dell'anno solare
    ===================================================================== */
-var APP_VERSION = 'v2.37', PUSH_PROMPT_VER = 'v2.35';   // il popup delle notifiche si ripropone solo cambiando PUSH_PROMPT_VER
+var APP_VERSION = 'v2.39', PUSH_PROMPT_VER = 'v2.35';   // il popup delle notifiche si ripropone solo cambiando PUSH_PROMPT_VER
 var MESI_L = ['gennaio','febbraio','marzo','aprile','maggio','giugno','luglio','agosto','settembre','ottobre','novembre','dicembre'];
 function solvOn(ds){ return S.solv.rows.filter(function(x){ return x.day===ds; })[0] || null; }
 function pct1(x){ return (Math.round(x*10)/10).toFixed(1).replace('.',','); }
@@ -1831,7 +1848,8 @@ function solvRoomHtml(ds, people){
   var V = S.solv, h = '';
   function col(title, attr, cur){
     return '<div class="ocol"><div class="ocolh">'+title+'</div>'+people.map(function(p){
-      return '<button type="button" class="pk" data-'+attr+'="'+esc(p.id)+'" aria-pressed="'+(cur===p.id)+'">'+esc(p.name)+'</button>';
+      var el = alsoIn(p.id, ds, SOLV_ROOM).join(', ');
+      return '<button type="button" class="pk" data-'+attr+'="'+esc(p.id)+'" aria-pressed="'+(cur===p.id)+'">'+esc(p.name)+(el?'<small>anche in '+esc(el)+'</small>':'')+'</button>';
     }).join('')+'</div>';
   }
   h += '<div class="ocols">'+col('Secondo operatore','sv2',V.s2)+col('Terzo operatore','sv3',V.s3)+'</div>';
